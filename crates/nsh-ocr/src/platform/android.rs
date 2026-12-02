@@ -1,6 +1,6 @@
 //! Android: ML Kit text recognition v2, reached over JNI.
 //!
-//! The VM comes from `ndk-context`. NSH 0.7.1 sets it when its first view is made; this module
+//! The VM comes from `ndk-context`. NSH 0.8.0 sets it when its first view is made; this module
 //! adopts that, and sets it only when nothing has (the pattern `nsh-biometrics` uses). The app's APK must
 //! carry the ML Kit v2 dependencies (`com.google.mlkit:text-recognition` 16.0.1 plus the
 //! `-chinese`, `-devanagari`, `-japanese` and `-korean` artifacts) and this bridge class,
@@ -30,7 +30,7 @@
 //! }
 //! ```
 //!
-//! NSH 0.7.1 takes Java libraries through `nsh.json`'s `android.libraries`, but the demo's
+//! NSH 0.8.0 takes Java libraries through `nsh.json`'s `android.libraries`, but the demo's
 //! Gradle shell adds this class to the generated project instead (see `docs/decisions.md`).
 //! Without those classes recognition answers `ERR_OCR_NOT_AVAILABLE`.
 
