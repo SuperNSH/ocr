@@ -1,5 +1,3 @@
-//! A backend with scripted answers. Tests use it, and so can an app that runs without an engine.
-
 use std::{
     collections::VecDeque,
     future::ready,
@@ -14,11 +12,6 @@ use crate::{
     text::RecognizedText,
 };
 
-/// A backend whose answers the test sets, and whose recognitions the test finishes.
-///
-/// Like the platform engines, a cancel does not finish a recognition: the test answers it, as
-/// the engine would. Several recognitions can wait at once, and each `finish_recognition`
-/// answers one of them. Clones share one state.
 #[derive(Clone)]
 pub struct FakeBackend {
     state: Arc<Mutex<FakeState>>,
@@ -35,14 +28,12 @@ struct FakeState {
 }
 
 impl Default for FakeBackend {
-    /// An engine that reads English, with nothing waiting and nothing scripted to fail.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl FakeBackend {
-    /// An engine that reads English, with nothing waiting and nothing scripted to fail.
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeState {
@@ -61,23 +52,18 @@ impl FakeBackend {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sets what `supported_languages` answers.
     pub fn set_supported_languages(&self, answer: Result<Vec<String>, OcrError>) {
         self.lock().supported = answer;
     }
 
-    /// Makes the next recognition fail to start with `error`, as a platform does when it cannot
-    /// run one.
     pub fn fail_next_recognition(&self, error: OcrError) {
         self.lock().next_start_error = Some(error);
     }
 
-    /// Whether any recognition waits for its answer.
     pub fn pending(&self) -> bool {
         !self.lock().waiting.is_empty()
     }
 
-    /// Answers one waiting recognition. Returns `false` when none waits.
     pub fn finish_recognition(&self, answer: Result<RecognizedText, OcrError>) -> bool {
         let waiting = self.lock().waiting.pop_front();
         match waiting {
@@ -89,22 +75,18 @@ impl FakeBackend {
         }
     }
 
-    /// How many recognitions were started.
     pub fn started(&self) -> usize {
         self.lock().started
     }
 
-    /// How many times the backend was asked to cancel.
     pub fn cancels(&self) -> usize {
         self.lock().cancels
     }
 
-    /// The image the last started recognition was given.
     pub fn last_image(&self) -> Option<ImageInput> {
         self.lock().last_image.clone()
     }
 
-    /// The options the last started recognition was given.
     pub fn last_options(&self) -> Option<RecognitionOptions> {
         self.lock().last_options.clone()
     }
@@ -146,7 +128,6 @@ mod tests {
 
     use super::*;
 
-    /// A done-callback plus the flag recording whether it ever fired.
     fn done_recorder() -> (RecognitionDone, Arc<AtomicBool>) {
         let fired = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&fired);

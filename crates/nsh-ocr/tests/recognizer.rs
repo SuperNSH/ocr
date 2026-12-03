@@ -1,5 +1,3 @@
-//! `TextRecognizer` through the fake backend: resolve-once, concurrency, cancel, timeout, close.
-
 mod common;
 
 use common::{expect_error, image, run, sample_text, settle, spawn_process};
@@ -19,7 +17,6 @@ fn a_call_resolves_once_with_the_recognized_text() {
         let answer = call.await.unwrap().unwrap();
         assert_eq!(answer.text, "Hello, OCR");
         assert!(answer.blocks.is_empty());
-        // A second answer has no call left to resolve.
         assert!(!fake.finish_recognition(Ok(sample_text("again"))));
     });
 }
@@ -34,7 +31,6 @@ fn concurrent_calls_each_resolve_once() {
         let second = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
         settle(|| fake.started() == 2).await;
         assert!(fake.pending());
-        // Both answers carry the same text, so whichever call is answered first is irrelevant.
         assert!(fake.finish_recognition(Ok(sample_text("both"))));
         assert!(fake.finish_recognition(Ok(sample_text("both"))));
         assert_eq!(first.await.unwrap().unwrap().text, "both");
@@ -87,7 +83,6 @@ fn a_late_answer_after_a_cancel_is_dropped() {
             "ERR_OCR_CANCELLED"
         );
         assert_eq!(fake.cancels(), 1);
-        // The fake still holds the cancelled call's callback; the recognizer drops its answer.
         assert!(fake.finish_recognition(Ok(sample_text("late"))));
         let next = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
         settle(|| fake.started() == 2).await;
@@ -106,12 +101,9 @@ fn a_timeout_resolves_with_the_timeout_code_and_the_late_answer_is_dropped() {
     let fake = FakeBackend::new();
     let recognizer = TextRecognizer::with_backend(fake.clone());
     run(async {
-        // A real short sleep: the fake never answers, so only the deadline can end the call.
         let call = spawn_process(&recognizer, &image(), &options_with_timeout(50));
         settle(|| fake.pending()).await;
         assert_eq!(expect_error(call.await.unwrap()).code(), "ERR_OCR_TIMEOUT");
-        // The late answer for the timed-out generation is dropped, so the next call still
-        // waits for its own answer and resolves with it.
         assert!(fake.finish_recognition(Ok(sample_text("late"))));
         let next = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
         settle(|| fake.started() == 2).await;
@@ -158,7 +150,6 @@ fn dropping_the_call_cancels_the_backend() {
             1,
             "dropping the call asks the backend to cancel"
         );
-        // The dropped generation's answer is dropped, and the next call is untouched by it.
         assert!(fake.finish_recognition(Ok(sample_text("late"))));
         let next = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
         settle(|| fake.started() == 2).await;
@@ -240,7 +231,6 @@ fn close_resolves_in_flight_calls_as_cancelled() {
     });
 }
 
-/// The options with the opt-in timeout; the struct is non-exhaustive, so fields are set one by one.
 #[allow(clippy::field_reassign_with_default)]
 fn options_with_timeout(timeout_ms: u64) -> RecognitionOptions {
     let mut options = RecognitionOptions::default();

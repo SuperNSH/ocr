@@ -1,4 +1,3 @@
-/** The codes a recognition rejection carries. Apps match on `code`. */
 export type OcrErrorCode =
   | "ERR_OCR_NOT_AVAILABLE"
   | "ERR_OCR_UNSUPPORTED_LANGUAGE"
@@ -11,7 +10,6 @@ export type OcrErrorCode =
   | "ERR_OCR_TIMEOUT"
   | "ERR_OCR_BACKEND";
 
-/** Same wording as the Rust crate's messages. */
 export const MESSAGES: Record<OcrErrorCode, string> = {
   ERR_OCR_NOT_AVAILABLE: "Text recognition is not available on this device.",
   ERR_OCR_UNSUPPORTED_LANGUAGE: "This script is not supported by this recognizer.",
@@ -27,7 +25,6 @@ export const MESSAGES: Record<OcrErrorCode, string> = {
 
 const KNOWN = new Set<string>(Object.keys(MESSAGES));
 
-/** A rejection of the OCR API. `code` is the stable name; the message says what to do. */
 export class OcrError extends Error {
   readonly code: OcrErrorCode;
 
@@ -38,16 +35,10 @@ export class OcrError extends Error {
   }
 }
 
-/** The error for a known code. */
 export function ocrError(code: OcrErrorCode): OcrError {
   return new OcrError(code);
 }
 
-/**
- * Turns whatever the native side or a host threw into a coded `OcrError`. A host's rejection
- * carries `ERR_NSH_HOST_ERROR`, and its message starts with the code, as `ERR_OCR_CANCELLED:
- * text`. Anything unknown is a backend failure.
- */
 export function asOcrError(error: unknown): OcrError {
   if (error instanceof OcrError) return error;
   const raw = (error ?? {}) as { code?: unknown; message?: unknown };

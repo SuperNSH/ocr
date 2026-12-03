@@ -1,12 +1,7 @@
-//! The platform backends. Each target gets one `NativeBackend`; a target with none reports
-//! that text recognition is not available.
-
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
-// `self::` because the extern crate `ocrs` would otherwise be ambiguous with this module.
-// `pub(crate)`: lib.rs re-exports the engine's public surface on these targets.
 #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
 pub(crate) mod ocrs;
 #[cfg(not(any(
@@ -24,7 +19,6 @@ use std::sync::Arc;
 
 use crate::backend::Backend;
 
-/// The backend of the target this build runs on.
 pub(crate) fn default_backend() -> Arc<dyn Backend> {
     #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     let backend = self::ocrs::NativeBackend::new();

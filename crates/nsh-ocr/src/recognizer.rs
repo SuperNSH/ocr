@@ -1,5 +1,3 @@
-//! `TextRecognizer`: the calls an app makes, with concurrent recognitions and one answer per call.
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -20,9 +18,6 @@ use crate::{
 
 type Answer = Result<RecognizedText, OcrError>;
 
-/// The pending calls, each under its generation id. A generation that is no longer registered
-/// has resolved - by its answer, a cancel, a close, a timeout or a dropped future - and a late
-/// backend answer for it is dropped, so no call resolves twice.
 #[derive(Default)]
 struct Pending {
     next_id: u64,
@@ -41,17 +36,12 @@ impl Shared {
     }
 }
 
-/// Text recognition for an app, as Flutter's text recognizers shape it.
-///
-/// Clones share one backend and one registry of pending calls. Calls run concurrently
-/// (recognition is compute, not a prompt); each resolves exactly once.
 #[derive(Clone)]
 pub struct TextRecognizer {
     shared: Arc<Shared>,
 }
 
 impl TextRecognizer {
-    /// The platform's recognizer, one shared handle for the whole process.
     pub fn new() -> Self {
         static PLATFORM: OnceLock<TextRecognizer> = OnceLock::new();
         PLATFORM
@@ -59,7 +49,6 @@ impl TextRecognizer {
             .clone()
     }
 
-    /// Recognition through `backend`, with its own registry. Tests and fakes use this.
     pub fn with_backend(backend: impl Backend + 'static) -> Self {
         Self::from_arc(Arc::new(backend))
     }
@@ -73,18 +62,10 @@ impl TextRecognizer {
         }
     }
 
-    /// The BCP-47 languages the backend can recognise now.
     pub async fn supported_languages(&self) -> Result<Vec<String>, OcrError> {
         self.shared.backend.supported_languages().await
     }
 
-    /// Recognises text in `image` and waits for the answer.
-    ///
-    /// An image with no text resolves `Ok` with empty text and no blocks. Every other outcome
-    /// is an error with a code: an invalid image, a refused option, a closed recognizer, a
-    /// cancel, a timeout. Dropping the future asks the backend to stop and deregisters the
-    /// call, whose late answer is then dropped. With `timeout_ms` set, the call gives up at the
-    /// deadline with [`ErrorKind::Timeout`]; the answer that arrives after it is dropped too.
     pub async fn process_image(
         &self,
         image: &ImageInput,
@@ -116,8 +97,6 @@ impl TextRecognizer {
             generation,
             armed: true,
         };
-        // The timer needs tokio's time driver, which wasm32 has no runtime for; there the
-        // option is accepted and unused, and the TypeScript layer runs its own watchdog.
         #[cfg(not(target_arch = "wasm32"))]
         let answer = match options.timeout_ms {
             Some(timeout_ms) => {
@@ -138,15 +117,10 @@ impl TextRecognizer {
         answer.unwrap_or_else(|_| Err(OcrError::new(ErrorKind::Backend)))
     }
 
-    /// Cancels every pending call. Each resolves with [`ErrorKind::Cancelled`]; the answers the
-    /// backend still delivers for them are dropped. Returns `true` when any call was pending.
     pub async fn cancel(&self) -> bool {
         self.resolve_pending(ErrorKind::Cancelled)
     }
 
-    /// Closes the recognizer. The first close resolves the in-flight calls with
-    /// [`ErrorKind::Cancelled`] and marks it closed; every later call refuses with
-    /// [`ErrorKind::Closed`]. Further closes do nothing.
     pub async fn close(&self) {
         let first = {
             let mut pending = self.shared.pending();
@@ -162,8 +136,6 @@ impl TextRecognizer {
         }
     }
 
-    /// Resolves every pending call with `kind` and asks the backend to stop, once, when any
-    /// call was pending.
     fn resolve_pending(&self, kind: ErrorKind) -> bool {
         let senders = {
             let mut pending = self.shared.pending();
@@ -190,8 +162,6 @@ impl Default for TextRecognizer {
     }
 }
 
-/// Hands the backend's answer to its waiting call. An answer for a generation that is no longer
-/// registered - the call timed out, was cancelled, or was dropped - is dropped with it.
 fn answered(shared: &Shared, generation: u64, answer: Answer) {
     let sender = shared.pending().calls.remove(&generation);
     if let Some(sender) = sender {
@@ -199,13 +169,11 @@ fn answered(shared: &Shared, generation: u64, answer: Answer) {
     }
 }
 
-/// Deregisters a timed-out call, so its late answer finds nothing to resolve.
 #[cfg(not(target_arch = "wasm32"))]
 fn deregister(shared: &Shared, generation: u64) {
     shared.pending().calls.remove(&generation);
 }
 
-/// Cancels the recognition if the call's future is dropped before the answer arrives.
 struct Owner {
     shared: Arc<Shared>,
     generation: u64,
@@ -217,8 +185,6 @@ impl Drop for Owner {
         if !self.armed {
             return;
         }
-        // Only the owner's own generation: after a timeout or a cancel freed it, a newer
-        // call's sender must survive the stale owner's drop.
         if self
             .shared
             .pending()

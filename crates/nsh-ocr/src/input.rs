@@ -1,13 +1,8 @@
-//! The image a recognition takes: encoded bytes, or raw RGBA pixels.
-
 use crate::error::{ErrorKind, OcrError};
 
-/// The image to recognise text in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageInput {
-    /// Encoded image bytes in a format the platform decodes (PNG, JPEG, ...).
     Encoded(Vec<u8>),
-    /// Raw RGBA8 pixels, row-major, top-left origin; `data.len()` must equal `width * height * 4`.
     Rgba {
         width: u32,
         height: u32,
@@ -16,8 +11,6 @@ pub enum ImageInput {
 }
 
 impl ImageInput {
-    /// Checks the image's shape. Encoded bytes only have to be non-empty here; whether the
-    /// platform can decode them is the backend's to say, as [`ErrorKind::InvalidImage`].
     pub fn validate(&self) -> Result<(), OcrError> {
         match self {
             ImageInput::Encoded(bytes) if bytes.is_empty() => Err(invalid_image()),
@@ -27,7 +20,6 @@ impl ImageInput {
                 height,
                 data,
             } => {
-                // Checked u64 math: u32-extreme dimensions overflow even u64's product.
                 if *width == 0 || *height == 0 {
                     return Err(invalid_image());
                 }

@@ -1,41 +1,3 @@
-//! Android: ML Kit text recognition v2, reached over JNI.
-//!
-//! The VM comes from `ndk-context`. NSH 0.8.0 sets it when its first view is made; this module
-//! adopts that, and sets it only when nothing has (the pattern `nsh-biometrics` uses). The app's APK must
-//! carry the ML Kit v2 dependencies (`com.google.mlkit:text-recognition` 16.0.1 plus the
-//! `-chinese`, `-devanagari`, `-japanese` and `-korean` artifacts) and this bridge class,
-//! which turns ML Kit's task listeners into native calls:
-//!
-//! ```java
-//! package dev.supernsh.ocr;
-//!
-//! import com.google.android.gms.tasks.OnFailureListener;
-//! import com.google.android.gms.tasks.OnSuccessListener;
-//!
-//! public final class NativeCallback implements OnSuccessListener<Object>, OnFailureListener {
-//!     private long pointer;
-//!
-//!     public NativeCallback(long pointer) { this.pointer = pointer; }
-//!
-//!     private native void succeeded(long pointer, Object text);
-//!     private native void failed(long pointer, Exception error);
-//!
-//!     @Override public synchronized void onSuccess(Object text) {
-//!         if (pointer != 0) { long p = pointer; pointer = 0; succeeded(p, text); }
-//!     }
-//!
-//!     @Override public synchronized void onFailure(Exception error) {
-//!         if (pointer != 0) { long p = pointer; pointer = 0; failed(p, error); }
-//!     }
-//! }
-//! ```
-//!
-//! NSH 0.8.0 takes Java libraries through `nsh.json`'s `android.libraries`, but the demo's
-//! Gradle shell adds this class to the generated project instead (see `docs/decisions.md`).
-//! Without those classes recognition answers `ERR_OCR_NOT_AVAILABLE`.
-
-// jni 0.22.4 and ndk-context 0.1.1, the pins Cargo.toml declares for `target_os = "android"`.
-
 use std::{
     collections::HashMap,
     ffi::{c_char, c_int, c_void},
@@ -72,30 +34,20 @@ impl From<jni::errors::Error> for OcrError {
     }
 }
 
-// `dlopen` and `dlsym` come from libdl, which the Android target links by default; the libc
-// crate is not a dependency of this crate.
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
-/// bionic's `RTLD_NOW`.
 const RTLD_NOW: c_int = 2;
 
-/// `JNI_GetCreatedJavaVMs`, found by name in `libnativehelper`. The out-parameter is the
-/// VM-pointer buffer the JNI specification declares.
 type GetCreatedVms = unsafe extern "C" fn(*mut *mut jni::sys::JavaVM, jsize, *mut jsize) -> jint;
 
-/// Set once `ndk-context` holds the VM and the application. It can be set only once.
 static CONTEXT: Mutex<bool> = Mutex::new(false);
-/// Guards the one `RegisterNatives` call for the bridge class.
 static BRIDGE: Mutex<bool> = Mutex::new(false);
-/// The calls waiting for their one listener answer, by the id the bridge object carries.
 static CALLS: LazyLock<Mutex<HashMap<u64, Pending>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Hands out the id each recognition passes to its bridge object.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-/// One started recognition: its answer and the ML Kit client that runs it.
 struct Pending {
     done: RecognitionDone,
     client: Global<JObject<'static>>,
@@ -109,7 +61,6 @@ const BITMAP_CONFIG: &str = "android/graphics/Bitmap$Config";
 const REFLECT_ARRAY: &str = "java/lang/reflect/Array";
 const ACTIVITY_THREAD: &str = "android/app/ActivityThread";
 const BRIDGE_CLASS: &str = "dev/supernsh/ocr/NativeCallback";
-/// `Class.getName()` form, which is what a failed task's exception is compared against.
 const MLKIT_EXCEPTION: &str = "com.google.mlkit.common.MlKitException";
 
 const GET_CLIENT: &str = "(Lcom/google/mlkit/vision/text/TextRecognizerOptions;)Lcom/google/mlkit/vision/text/TextRecognizer;";
@@ -141,23 +92,17 @@ const ARRAY_GET: &str = "(Ljava/lang/Object;I)Ljava/lang/Object;";
 const CURRENT_APPLICATION: &str = "()Landroid/app/Application;";
 const INT_FIELD: &str = "I";
 
-/// How to build the ML Kit options object for one script.
 struct OptionsSpec {
-    /// Every script's options class extends ML Kit's base `TextRecognizerOptions`, which is
-    /// the type `TextRecognition.getClient` declares.
     class: &'static str,
     build: Build,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Build {
-    /// Read the class's `DEFAULT_OPTIONS` field.
     Default,
-    /// Run `Builder().build()` on the class's `Builder`.
     Builder,
 }
 
-/// The options object ML Kit's `getClient` takes for one script.
 fn options_for_script(script: Script) -> OptionsSpec {
     let (class, build) = match script {
         Script::Latin => (
@@ -184,7 +129,6 @@ fn options_for_script(script: Script) -> OptionsSpec {
     OptionsSpec { class, build }
 }
 
-/// Packs RGBA8 bytes into the ARGB_8888 ints `Bitmap.createBitmap` takes.
 fn rgba_to_argb(data: &[u8]) -> Vec<jint> {
     data.as_chunks::<4>()
         .0
@@ -198,7 +142,6 @@ fn rgba_to_argb(data: &[u8]) -> Vec<jint> {
         .collect()
 }
 
-/// The five languages ML Kit v2 recognises, one per script.
 fn supported() -> Vec<String> {
     [
         Script::Latin,
@@ -212,7 +155,6 @@ fn supported() -> Vec<String> {
     .collect()
 }
 
-/// A failed task's exception as one coded error; an ML Kit exception keeps its platform code.
 fn map_task_failure(class: &str, code: Option<i32>) -> OcrError {
     if class == MLKIT_EXCEPTION
         && let Some(code) = code
@@ -222,20 +164,16 @@ fn map_task_failure(class: &str, code: Option<i32>) -> OcrError {
     OcrError::new(ErrorKind::Backend)
 }
 
-/// Parses one of the method descriptors above; a malformed one is a coded failure.
 fn method(descriptor: &str) -> Result<RuntimeMethodSignature, OcrError> {
     RuntimeMethodSignature::from_str(descriptor).map_err(OcrError::from)
 }
 
-/// Parses one of the field descriptors above; a malformed one is a coded failure.
 fn field(descriptor: &str) -> Result<RuntimeFieldSignature, OcrError> {
     RuntimeFieldSignature::from_str(descriptor).map_err(OcrError::from)
 }
 
-/// The runtime's VM. An NSH app has no JVM of its own, so it is found through the runtime's library.
 fn find_vm() -> Result<*mut jni::sys::JavaVM, OcrError> {
     // SAFETY: the names are valid C strings, and the symbol is called with the signature the
-    // JNI specification gives it.
     unsafe {
         let library = dlopen(c"libnativehelper.so".as_ptr(), RTLD_NOW);
         if library.is_null() {
@@ -255,8 +193,6 @@ fn find_vm() -> Result<*mut jni::sys::JavaVM, OcrError> {
     }
 }
 
-/// The application, which is the Android context `ndk-context` carries. Null before the runtime
-/// has created it.
 fn application<'local>(env: &mut Env<'local>) -> Result<JObject<'local>, OcrError> {
     let application = static_object(
         env,
@@ -271,15 +207,11 @@ fn application<'local>(env: &mut Env<'local>) -> Result<JObject<'local>, OcrErro
     Ok(application)
 }
 
-/// Gives `ndk-context` the VM and the application so this module can reach Java. A context
-/// another runtime installed already is adopted untouched.
 fn ensure_context() -> Result<(), OcrError> {
     let mut ready = CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
     if *ready {
         return Ok(());
     }
-    // `ndk-context` panics while nothing is installed and asserts on a second initialization,
-    // so a silenced probe is the only way to tell an installed context apart.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let probe = catch_unwind(AssertUnwindSafe(ndk_context::android_context));
@@ -290,30 +222,21 @@ fn ensure_context() -> Result<(), OcrError> {
     }
     let vm = find_vm()?;
     // SAFETY: the pointer came from the runtime's own `JNI_GetCreatedJavaVMs`, and a VM lives
-    // as long as the process.
     let context = unsafe { JavaVM::from_raw(vm) }.attach_current_thread(|env| {
         let app = application(env)?;
-        // The global reference lives as long as the process, which is what `ndk-context`
-        // assumes.
         Ok::<_, OcrError>(env.new_global_ref(app)?.into_raw().cast::<c_void>())
     })?;
     // SAFETY: the VM and the application are the process's own, and the probe showed that
-    // nothing is installed yet.
     unsafe { ndk_context::initialize_android_context(vm.cast(), context) };
     *ready = true;
     Ok(())
 }
 
-/// The VM `ndk-context` carries. Only called after `ensure_context`, because the getter panics
-/// while no context is installed.
 fn vm() -> Result<JavaVM, OcrError> {
     // SAFETY: `ndk-context` was initialized with the runtime's own VM pointer, and a VM lives
-    // as long as the process.
     Ok(unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
 }
 
-/// Binds the native listener methods to the bridge class, once. `RegisterNatives` is
-/// idempotent, so a race only repeats the work.
 fn register_bridge(env: &mut Env<'_>) -> Result<(), OcrError> {
     let mut ready = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
     if *ready {
@@ -326,7 +249,6 @@ fn register_bridge(env: &mut Env<'_>) -> Result<(), OcrError> {
     let failed_sig = JNIString::new(NATIVE_FAILURE);
     let methods = [
         // SAFETY: both are instance methods - each function is (env, this, pointer, payload),
-        // matching its descriptor - and the class is the one that declares them.
         unsafe {
             NativeMethod::from_raw_parts(&succeeded_name, &succeeded_sig, succeeded as *mut c_void)
         },
@@ -339,7 +261,6 @@ fn register_bridge(env: &mut Env<'_>) -> Result<(), OcrError> {
     Ok(())
 }
 
-/// Fails with `ERR_OCR_NOT_AVAILABLE` when the APK lacks ML Kit or the bridge class.
 fn preflight(env: &mut Env<'_>) -> Result<(), OcrError> {
     for class in [TEXT_RECOGNITION, BRIDGE_CLASS] {
         if env.find_class(JNIString::new(class)).is_err() {
@@ -350,14 +271,12 @@ fn preflight(env: &mut Env<'_>) -> Result<(), OcrError> {
     Ok(())
 }
 
-/// Drops a pending exception so later JNI calls on the thread still work.
 fn clear(env: &Env<'_>) {
     if env.exception_check() {
         env.exception_clear();
     }
 }
 
-/// Calls a no-argument method that returns an object.
 fn object_of<'local>(
     env: &mut Env<'local>,
     node: &JObject<'_>,
@@ -375,7 +294,6 @@ fn object_of<'local>(
         .l()?)
 }
 
-/// Calls a static method that returns an object.
 fn static_object<'local>(
     env: &mut Env<'local>,
     class: &str,
@@ -394,7 +312,6 @@ fn static_object<'local>(
         .l()?)
 }
 
-/// Calls a static method that returns an int.
 fn static_int(
     env: &mut Env<'_>,
     class: &str,
@@ -413,7 +330,6 @@ fn static_int(
         .i()?)
 }
 
-/// Reads a static field that holds an object.
 fn static_field_object<'local>(
     env: &mut Env<'local>,
     class: &str,
@@ -430,7 +346,6 @@ fn static_field_object<'local>(
         .l()?)
 }
 
-/// Reads an int field.
 fn int_field(env: &mut Env<'_>, node: &JObject<'_>, name: &str) -> Result<i32, OcrError> {
     let sig = field(INT_FIELD)?;
     Ok(env
@@ -438,7 +353,6 @@ fn int_field(env: &mut Env<'_>, node: &JObject<'_>, name: &str) -> Result<i32, O
         .i()?)
 }
 
-/// Reads a Java string; null reads as empty, the way ML Kit's nullable getters report nothing.
 fn java_string(env: &Env<'_>, value: JObject<'_>) -> Result<String, OcrError> {
     if value.is_null() {
         return Ok(String::new());
@@ -447,14 +361,12 @@ fn java_string(env: &Env<'_>, value: JObject<'_>) -> Result<String, OcrError> {
     Ok(string.try_to_string(env)?)
 }
 
-/// A Java object's class in `Class.getName()` form.
 fn class_name(env: &mut Env<'_>, object: &JObject<'_>) -> Result<String, OcrError> {
     let class = object_of(env, object, "getClass", CLASS_RETURN)?;
     let name = object_of(env, &class, "getName", STRING_RETURN)?;
     java_string(env, name)
 }
 
-/// The input as an Android bitmap; undecodable bytes are `ERR_OCR_INVALID_IMAGE`.
 fn bitmap<'local>(env: &mut Env<'local>, image: &ImageInput) -> Result<JObject<'local>, OcrError> {
     match image {
         ImageInput::Encoded(bytes) => {
@@ -504,7 +416,6 @@ fn bitmap<'local>(env: &mut Env<'local>, image: &ImageInput) -> Result<JObject<'
     }
 }
 
-/// The bitmap as ML Kit's input image; rotation 0, because the crate's pixels carry no rotation.
 fn input_image<'local>(
     env: &mut Env<'local>,
     bitmap: &JObject<'_>,
@@ -518,7 +429,6 @@ fn input_image<'local>(
     )
 }
 
-/// A fresh ML Kit client for the script's options.
 fn recognizer<'local>(env: &mut Env<'local>, script: Script) -> Result<JObject<'local>, OcrError> {
     let spec = options_for_script(script);
     let options = match spec.build {
@@ -555,8 +465,6 @@ fn recognizer<'local>(env: &mut Env<'local>, script: Script) -> Result<JObject<'
         .l()?)
 }
 
-/// Closes an ML Kit client; errors are ignored, because the answer is already decided and
-/// `close` is idempotent.
 fn close(env: &mut Env<'_>, client: &JObject<'_>) {
     let Ok(sig) = method(CLOSE) else {
         return;
@@ -569,7 +477,6 @@ fn close(env: &mut Env<'_>, client: &JObject<'_>) {
     );
 }
 
-/// Starts the ML Kit task for the input.
 fn process<'local>(
     env: &mut Env<'local>,
     client: &JObject<'local>,
@@ -586,7 +493,6 @@ fn process<'local>(
         .l()?)
 }
 
-/// Creates the bridge object that carries the call's id.
 fn bridge_object<'local>(env: &mut Env<'local>, id: u64) -> Result<JObject<'local>, OcrError> {
     let sig = method(BRIDGE_CTOR)?;
     Ok(env.new_object(
@@ -596,8 +502,6 @@ fn bridge_object<'local>(env: &mut Env<'local>, id: u64) -> Result<JObject<'loca
     )?)
 }
 
-/// Arms one task's listeners; `Err` leaves nothing started and `done` uncalled, and the client
-/// is closed on every failure path, because `getClient` has already created it.
 fn arm<'local>(
     env: &mut Env<'local>,
     client: JObject<'local>,
@@ -620,8 +524,6 @@ fn arm<'local>(
             return Err(error);
         }
     };
-    // The entry goes in before the listeners: a task that is already complete fires a listener
-    // inline, and the native callback must find the call to deliver its one answer.
     CALLS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -654,14 +556,12 @@ fn arm<'local>(
                     close(env, pending.client.as_obj());
                     Err(error)
                 }
-                // The success listener already delivered the one answer inline.
                 None => Ok(()),
             }
         }
     }
 }
 
-/// Adds one listener to a task.
 fn add_listener(
     env: &mut Env<'_>,
     task: &JObject<'_>,
@@ -679,15 +579,12 @@ fn add_listener(
     Ok(())
 }
 
-/// Starts one recognition on the calling thread, attached to the VM; `Err` means nothing was
-/// started and `done` is never called.
 fn start(
     env: &mut Env<'_>,
     image: &ImageInput,
     script: Script,
     done: RecognitionDone,
 ) -> Result<(), OcrError> {
-    // Preflight first, so a missing class answers ERR_OCR_NOT_AVAILABLE, not a backend error.
     preflight(env)?;
     register_bridge(env)?;
     let bitmap = bitmap(env, image)?;
@@ -696,8 +593,6 @@ fn start(
     arm(env, client, &input, done)
 }
 
-/// Runs `answer` and hands its result to the waiting call's `done`, closing the client. The
-/// registry lookup is the exactly-once gate; a cancelled call is absent and stays dropped.
 fn deliver(
     env: &mut Env<'_>,
     id: u64,
@@ -710,15 +605,12 @@ fn deliver(
     else {
         return;
     };
-    // A panic on the listener thread must not cross into the JVM or swallow the one answer.
     let answer = catch_unwind(AssertUnwindSafe(|| answer(env)))
         .unwrap_or_else(|_| Err(OcrError::new(ErrorKind::Backend)));
     close(env, pending.client.as_obj());
     (pending.done)(answer);
 }
 
-/// One coded error for a failed task; an ML Kit exception keeps its platform code, which
-/// `getCode` only has on that one class.
 fn task_failure(env: &mut Env<'_>, failure: &JObject<'_>) -> OcrError {
     let class = class_name(env, failure).unwrap_or_default();
     let mut code = None;
@@ -738,7 +630,6 @@ fn task_failure(env: &mut Env<'_>, failure: &JObject<'_>) -> OcrError {
     map_task_failure(&class, code)
 }
 
-/// `NativeCallback.succeeded` - ML Kit's success listener, on the JVM's listener thread.
 unsafe extern "system" fn succeeded(
     mut unowned: EnvUnowned<'_>,
     _this: JObject<'_>,
@@ -753,7 +644,6 @@ unsafe extern "system" fn succeeded(
         .into_outcome();
 }
 
-/// `NativeCallback.failed` - ML Kit's failure listener, on the JVM's listener thread.
 unsafe extern "system" fn failed(
     mut unowned: EnvUnowned<'_>,
     _this: JObject<'_>,
@@ -795,7 +685,6 @@ fn list_get<'local>(
         .l()?)
 }
 
-/// ML Kit's `Text` as the crate's result tree.
 fn read_text(env: &mut Env<'_>, text: &JObject<'_>) -> Result<RecognizedText, OcrError> {
     let full_text = object_of(env, text, "getText", STRING_RETURN)?;
     let blocks = object_of(env, text, "getTextBlocks", GET_LIST)?;
@@ -881,7 +770,6 @@ fn read_symbols(env: &mut Env<'_>, symbols: &JObject<'_>) -> Result<Vec<TextSymb
     Ok(out)
 }
 
-/// A node's bounding box; ML Kit reports null for nodes it could not place.
 fn rect_of(env: &mut Env<'_>, node: &JObject<'_>) -> Result<Rect, OcrError> {
     let rect = object_of(env, node, "getBoundingBox", GET_RECT)?;
     if rect.is_null() {
@@ -900,8 +788,6 @@ fn rect_of(env: &mut Env<'_>, node: &JObject<'_>) -> Result<Rect, OcrError> {
     })
 }
 
-/// A node's corner points, read through `java.lang.reflect.Array` because the JNI crate has no
-/// plain path over an object array's elements.
 fn points_of(env: &mut Env<'_>, node: &JObject<'_>) -> Result<Vec<Point>, OcrError> {
     let points = object_of(env, node, "getCornerPoints", GET_POINTS)?;
     if points.is_null() {
@@ -931,13 +817,11 @@ fn points_of(env: &mut Env<'_>, node: &JObject<'_>) -> Result<Vec<Point>, OcrErr
     Ok(out)
 }
 
-/// ML Kit reports one recognized language per node; the crate's tree keeps it in a list.
 fn languages_of(env: &mut Env<'_>, node: &JObject<'_>) -> Result<Vec<String>, OcrError> {
     let language = object_of(env, node, "getRecognizedLanguage", STRING_RETURN)?;
     Ok(vec![java_string(env, language)?])
 }
 
-/// A boxed `java.lang.Float` getter; ML Kit gives confidence and angle only where it has them.
 fn boxed_float_of(
     env: &mut Env<'_>,
     node: &JObject<'_>,
@@ -985,8 +869,6 @@ impl Backend for NativeBackend {
         let Ok(vm) = vm() else {
             return;
         };
-        // ML Kit cannot cancel a running task; closing each client stops what can be stopped,
-        // and a listener that fires late finds no entry, so nothing resolves twice.
         let _ = vm.attach_current_thread(|env| {
             for call in pending {
                 close(env, call.client.as_obj());

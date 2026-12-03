@@ -1,8 +1,4 @@
 #!/bin/sh
-# The ocrs models the demo bundles as assets: no CI runner or browser can fetch
-# them at runtime (the only public copies are on S3, without CORS headers).
-# The S3 URLs are not guaranteed stable long-term (ocrs' own script says so);
-# the sha256 checks below pin the bytes. The files are gitignored.
 set -eu
 
 here="$(cd "$(dirname -- "$0")" && pwd)"

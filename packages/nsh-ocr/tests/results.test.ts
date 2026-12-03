@@ -7,17 +7,14 @@ import {
   type RecognizedText,
 } from "../src";
 
-/** Any non-empty payload: validation passes, and the memory backend decodes nothing. */
 function image(): ImageInput {
   return { encoded: new Uint8Array([1, 2, 3, 4]) };
 }
 
-/** A minimal successful answer carrying `label` as the joined text. */
 function text(label: string): RecognizedText {
   return { text: label, blocks: [] };
 }
 
-/** Yields microtasks until `ready` holds, so a call has reached the backend. */
 async function settle(ready: () => boolean): Promise<void> {
   for (let turn = 0; turn < 50 && !ready(); turn += 1) await Promise.resolve();
   if (!ready()) throw new Error("the call never reached the backend");
@@ -31,8 +28,6 @@ test("the result tree mirrors the reference shapes", async () => {
   expect(backend.finishRecognition(referenceTree())).toBe(true);
   const got = await call;
   expect(got).toEqual(referenceTree());
-  // Spot checks down the tree: confidence and angle ride only where a platform gives them,
-  // and corner points are their own data — here the word corners, not the line box's.
   const block = got.blocks[0];
   expect(block.boundingBox).toEqual({ left: 4, top: 8, right: 96, bottom: 20 });
   expect(block.cornerPoints).toEqual([
@@ -109,7 +104,6 @@ test("supported languages pass through the backend", async () => {
   });
 });
 
-/** The reference shape: every level present, confidence and angle set only where a platform gives them. */
 function referenceTree(): RecognizedText {
   const wordBox = { left: 4, top: 8, right: 40, bottom: 20 };
   const lineBox = { left: 4, top: 8, right: 96, bottom: 20 };
@@ -162,7 +156,6 @@ function referenceTree(): RecognizedText {
   };
 }
 
-/** One block, one line, one element, one symbol, all carrying the same Unicode text. */
 function unicodeTree(): RecognizedText {
   const label = "こんにちは、世界";
   const box = { left: 0, top: 0, right: 42, bottom: 12 };

@@ -1,5 +1,3 @@
-//! The shapes that come back: the result tree, the script names, and what reaches the backend.
-
 mod common;
 
 use common::{expect_error, image, run, sample_text, settle, spawn_process};
@@ -75,7 +73,6 @@ fn the_script_and_options_reach_the_backend() {
     let fake = FakeBackend::new();
     let recognizer = TextRecognizer::with_backend(fake.clone());
     run(async {
-        // The struct is non-exhaustive, so fields are set one by one.
         let mut options = RecognitionOptions::default();
         options.script = Script::Japanese;
         options.timeout_ms = Some(60_000);
@@ -143,7 +140,6 @@ fn unicode_text_passes_through_unchanged() {
     });
 }
 
-/// The reference shape: every level present, confidence and angle set only where a platform gives them.
 fn reference_tree() -> RecognizedText {
     let word_box = Rect {
         left: 4,
@@ -198,7 +194,6 @@ fn reference_tree() -> RecognizedText {
     }
 }
 
-/// One block, one line, one element, one symbol, all carrying the same Unicode text.
 fn unicode_tree() -> RecognizedText {
     let label = "こんにちは、世界".to_owned();
     let box_ = Rect {

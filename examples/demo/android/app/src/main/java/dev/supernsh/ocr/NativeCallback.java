@@ -3,7 +3,6 @@ package dev.supernsh.ocr;
 import com.google.android.gms.tasks.OnFailureListener;
 import com.google.android.gms.tasks.OnSuccessListener;
 
-/** Turns ML Kit's task listeners into native calls (see platform/android.rs). */
 public final class NativeCallback implements OnSuccessListener<Object>, OnFailureListener {
     private long pointer;
 

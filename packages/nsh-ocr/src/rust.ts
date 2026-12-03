@@ -5,18 +5,10 @@ import type { ImageInput } from "./input";
 import type { RecognitionOptions } from "./options";
 import type { RecognizedText } from "./text";
 
-/**
- * The Rust crate's recognition (`nsh-ocr/native`). The app or package must list the crate under
- * `"rust"` in `nsh.json`; importing this module without it fails the bundle.
- */
 export function rustBackend(): OcrBackend {
   return new RustBackend();
 }
 
-/**
- * Supplies the ocrs engine's model bytes (Linux and the web), parsed now so broken bytes
- * fail here. Targets whose engine needs no models reject with `ERR_OCR_NOT_AVAILABLE`.
- */
 export async function useOcrsModels(detection: Uint8Array, recognition: Uint8Array): Promise<void> {
   try {
     await NativeTextRecognizer.useOcrsModels(detection, recognition);
@@ -31,7 +23,6 @@ function nativeImage(image: ImageInput): NativeImageInput {
   return { rgba: { width: image.width, height: image.height, data: image.data } };
 }
 
-/** Only the options the crate reads; unset fields keep the crate's defaults. */
 function nativeOptions(options: RecognitionOptions): NativeRecognitionOptions {
   const result: NativeRecognitionOptions = {};
   if (options.script !== undefined) result.script = options.script;
@@ -48,7 +39,6 @@ class RustBackend implements OcrBackend {
 
   processImage(image: ImageInput, options: RecognitionOptions): Promise<RecognizedText> {
     return this.settle(async () => {
-      // The package's only cast: the crate emits these camelCase shapes by contract.
       return (await this.native.processImage(nativeImage(image), nativeOptions(options))) as RecognizedText;
     });
   }

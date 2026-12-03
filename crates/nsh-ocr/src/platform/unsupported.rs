@@ -1,5 +1,3 @@
-//! The backend of a target with no recognizer: nothing is available, nothing starts.
-
 use std::future::ready;
 
 use crate::{
@@ -9,7 +7,6 @@ use crate::{
     options::RecognitionOptions,
 };
 
-/// A backend that recognises nothing and starts nothing.
 pub(crate) struct NativeBackend;
 
 impl Backend for NativeBackend {
@@ -26,7 +23,5 @@ impl Backend for NativeBackend {
         Err(OcrError::new(ErrorKind::NotAvailable))
     }
 
-    fn cancel_recognition(&self) {
-        // Nothing ever starts, so there is nothing to stop.
-    }
+    fn cancel_recognition(&self) {}
 }

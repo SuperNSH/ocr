@@ -1,5 +1,3 @@
-//! Validation refusals and the error kinds, each reaching the caller with its frozen code.
-
 mod common;
 
 use common::{expect_error, image, run, sample_text, settle, spawn_process};
@@ -28,7 +26,6 @@ fn an_rgba_size_mismatch_is_refused_as_an_invalid_image() {
     let fake = FakeBackend::new();
     let recognizer = TextRecognizer::with_backend(fake.clone());
     run(async {
-        // 2x2 RGBA needs 16 bytes; 15 is a torn read.
         let torn = ImageInput::Rgba {
             width: 2,
             height: 2,
@@ -91,7 +88,6 @@ fn empty_encoded_bytes_are_refused_as_an_invalid_image() {
         );
         assert_eq!(error.code(), "ERR_OCR_INVALID_IMAGE");
         assert_eq!(fake.started(), 0);
-        // Non-empty bytes pass validation and reach the backend.
         let call = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
         settle(|| fake.pending()).await;
         assert!(fake.finish_recognition(Ok(sample_text("decoded"))));
@@ -150,7 +146,6 @@ fn an_unsupported_script_resolves_with_the_unsupported_language_code() {
     let fake = FakeBackend::new();
     let recognizer = TextRecognizer::with_backend(fake.clone());
     run(async {
-        // The struct is non-exhaustive, so fields are set one by one.
         let mut options = RecognitionOptions::default();
         options.script = Script::Korean;
         fake.fail_next_recognition(OcrError::new(ErrorKind::UnsupportedLanguage));
@@ -161,7 +156,6 @@ fn an_unsupported_script_resolves_with_the_unsupported_language_code() {
             0,
             "nothing starts when the script is unsupported"
         );
-        // The refusal does not poison the recognizer: the next call runs.
         let call = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
         settle(|| fake.pending()).await;
         assert!(fake.finish_recognition(Ok(sample_text("runs"))));

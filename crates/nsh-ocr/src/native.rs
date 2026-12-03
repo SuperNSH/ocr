@@ -1,9 +1,3 @@
-//! The recognition as TSX sees it: `NativeTextRecognizer`, a class whose async members reject
-//! with a `code` on failure. Results are plain values; the recognizer stays on the Rust side.
-//!
-//! Binary fields (`encoded`, `rgba.data`) cross as Uint8Array: `Vec<u8>` is the bridge value
-//! nsh-core defines for bytes (runtime `FileData`), so no Base64 strings anywhere.
-
 use nsh_core::prelude::*;
 
 use crate::{
@@ -11,7 +5,6 @@ use crate::{
     TextBlock, TextElement, TextLine, TextRecognizer, TextSymbol,
 };
 
-/// Raw RGBA8 pixels, row-major, top-left origin; `data.len()` must equal `width * height * 4`.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeRgba {
     pub width: u32,
@@ -19,8 +12,6 @@ pub struct NativeRgba {
     pub data: Vec<u8>,
 }
 
-/// The image to recognise text in: a `path` to a file, `encoded` bytes, or `rgba` pixels;
-/// exactly one of the three.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeImageInput {
     pub path: Option<String>,
@@ -28,23 +19,18 @@ pub struct NativeImageInput {
     pub rgba: Option<NativeRgba>,
 }
 
-/// The options of one recognition, from TSX. Unset fields keep the defaults.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeRecognitionOptions {
-    /// One of `Script::name`'s strings: `"latin"`, `"chinese"`, `"devanagari"`, `"japanese"`, `"korean"`.
     pub script: Option<String>,
-    /// The longest the call waits, in milliseconds. Off unless set; unused on the web.
     pub timeout_ms: Option<u64>,
 }
 
-/// One recognition's whole answer, as TSX receives it.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeRecognizedText {
     pub text: String,
     pub blocks: Vec<NativeTextBlock>,
 }
 
-/// A paragraph-sized group of lines.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeTextBlock {
     pub text: String,
@@ -54,7 +40,6 @@ pub struct NativeTextBlock {
     pub corner_points: Vec<Point>,
 }
 
-/// One line of text; `confidence` and `angle` are `Some` only where the platform gives them.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeTextLine {
     pub text: String,
@@ -66,7 +51,6 @@ pub struct NativeTextLine {
     pub angle: Option<f32>,
 }
 
-/// One word of a line; `confidence` and `angle` are `Some` only where the platform gives them.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeTextElement {
     pub text: String,
@@ -78,8 +62,6 @@ pub struct NativeTextElement {
     pub angle: Option<f32>,
 }
 
-/// One character of an element; `confidence` and `angle` are `Some` only where the platform
-/// gives them.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeTextSymbol {
     pub text: String,
@@ -90,7 +72,6 @@ pub struct NativeTextSymbol {
     pub angle: Option<f32>,
 }
 
-/// A recognizer. Create one and keep it; every handle shares the platform's backend.
 #[class]
 pub struct NativeTextRecognizer {
     recognizer: TextRecognizer,
@@ -98,26 +79,21 @@ pub struct NativeTextRecognizer {
 
 #[class]
 impl NativeTextRecognizer {
-    /// The platform's text recognition.
     pub fn new() -> NativeTextRecognizer {
         NativeTextRecognizer {
             recognizer: TextRecognizer::new(),
         }
     }
 
-    /// Supplies the ocrs engine's model bytes (Linux and the web), parsed now so broken
-    /// bytes fail here. Targets whose engine needs no models reject with `ERR_OCR_NOT_AVAILABLE`.
     pub async fn use_ocrs_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), JsError> {
         set_models(detection, recognition).map_err(into_js)
     }
 
-    /// The BCP-47 languages this recognizer can read now.
     pub async fn supported_languages(this: Instance<Self>) -> Result<Vec<String>, JsError> {
         let recognizer = this.with(|native| native.recognizer.clone());
         recognizer.supported_languages().await.map_err(into_js)
     }
 
-    /// Recognises text in `image`. An image with no text resolves with empty text and no blocks.
     pub async fn process_image(
         this: Instance<Self>,
         image: NativeImageInput,
@@ -133,14 +109,11 @@ impl NativeTextRecognizer {
         Ok(map_text(&text))
     }
 
-    /// Cancels every pending recognition. Resolves `true` when any call was pending.
     pub async fn cancel(this: Instance<Self>) -> Result<bool, JsError> {
         let recognizer = this.with(|native| native.recognizer.clone());
-        // cancel and close are infallible on the core; only their value crosses.
         Ok(recognizer.cancel().await)
     }
 
-    /// Closes the recognizer; every later call rejects with `ERR_OCR_CLOSED`.
     pub async fn close(this: Instance<Self>) -> Result<(), JsError> {
         let recognizer = this.with(|native| native.recognizer.clone());
         recognizer.close().await;
@@ -154,7 +127,6 @@ impl Default for NativeTextRecognizer {
     }
 }
 
-/// The error a rejection carries: its message, and the `code` apps match on.
 fn into_js(error: OcrError) -> JsError {
     JsError::Error(error.kind().message().to_owned()).with_code(error.code())
 }
@@ -167,14 +139,10 @@ const SCRIPTS: [Script; 5] = [
     Script::Korean,
 ];
 
-/// The script a TSX name stands for; the names accepted are exactly `Script::name`'s.
 fn script_from_name(name: &str) -> Option<Script> {
     SCRIPTS.iter().copied().find(|script| script.name() == name)
 }
 
-/// Turns the TSX input into the crate's. A `path` is read here; a read failure is
-/// [`crate::ErrorKind::IoFailed`], an empty one an invalid image, as the TS side's
-/// validation has it. More than one variant set is an invalid argument.
 fn to_image_input(image: NativeImageInput) -> Result<ImageInput, OcrError> {
     match (image.path, image.encoded, image.rgba) {
         (Some(path), None, None) if path.is_empty() => Err(OcrError::new(ErrorKind::InvalidImage)),
@@ -191,7 +159,6 @@ fn to_image_input(image: NativeImageInput) -> Result<ImageInput, OcrError> {
     }
 }
 
-/// Turns the TSX options into the crate's, refusing a script name it does not know.
 fn to_options(options: NativeRecognitionOptions) -> Result<RecognitionOptions, OcrError> {
     let script = match options.script.as_deref() {
         None => Script::default(),
@@ -205,8 +172,6 @@ fn to_options(options: NativeRecognitionOptions) -> Result<RecognitionOptions, O
     })
 }
 
-/// Hands the model bytes to the ocrs engine, which parses them eagerly. A target without
-/// ocrs has no engine to load models for: the call is not available.
 fn set_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), OcrError> {
     #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     {
@@ -214,13 +179,11 @@ fn set_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), OcrError> 
     }
     #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
     {
-        // The bytes have nowhere to go; drop them instead of tripping the unused check.
         let _ = (detection, recognition);
         Err(OcrError::new(ErrorKind::NotAvailable))
     }
 }
 
-/// Maps the core's answer to the TSX one; the geometry passes through unchanged.
 fn map_text(text: &RecognizedText) -> NativeRecognizedText {
     NativeRecognizedText {
         text: text.text.clone(),
@@ -346,7 +309,6 @@ mod tests {
 
     #[test]
     fn a_path_that_cannot_be_read_is_an_io_failure() {
-        // A NUL byte is not a path character on any target, so the read fails everywhere.
         let error = to_image_input(NativeImageInput {
             path: Some("\0not-a-path".to_owned()),
             encoded: None,
@@ -358,7 +320,6 @@ mod tests {
 
     #[test]
     fn an_empty_path_is_an_invalid_image() {
-        // The TS side's validation refuses it before the bridge; the bridge must agree.
         let error = to_image_input(NativeImageInput {
             path: Some(String::new()),
             encoded: None,
@@ -371,7 +332,6 @@ mod tests {
     #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     #[test]
     fn junk_models_fail_to_parse_and_store_nothing() {
-        // The engine parses eagerly, so junk fails here and no model is stored.
         let error = set_models(b"junk".to_vec(), b"junk".to_vec()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ModelNotLoaded);
     }

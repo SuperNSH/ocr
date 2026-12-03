@@ -1,11 +1,3 @@
-//! Apple (iOS and macOS): Vision recognizes the text on a thread of its own, fed by a `CGImage`.
-//!
-//! Vision cannot stop a request that has started, so `cancel_recognition` does nothing and the
-//! core drops the late answer, like biometrics' prompts.
-
-// objc2-vision 0.3.2 [VNRecognizeTextRequest VNRequest VNRequestHandler VNTypes VNObservation objc2-core-foundation objc2-core-graphics] and objc2 0.6.5, verified on the docs.rs sources;
-// the rest 0.3.2 + std: objc2-foundation [NSArray NSString NSDictionary NSError], objc2-core-foundation [CFData], objc2-core-graphics [CGImage CGDataProvider CGColorSpace], objc2-image-io [CGImageSource objc2-core-graphics].
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
 
@@ -30,7 +22,6 @@ use crate::{
 
 pub(crate) struct NativeBackend;
 
-/// The languages Vision supports for the accurate level, asked of a fresh request.
 fn supported_recognition_languages() -> Result<Vec<String>, OcrError> {
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
@@ -40,8 +31,6 @@ fn supported_recognition_languages() -> Result<Vec<String>, OcrError> {
         .map_err(|error| OcrError::new(ErrorKind::Backend).with_status(error.code() as i64))
 }
 
-/// Decodes the input into the image Vision reads: encoded bytes through an image source,
-/// raw RGBA through a data provider.
 fn cg_image(image: &ImageInput) -> Result<CFRetained<CGImage>, OcrError> {
     match image {
         ImageInput::Encoded(bytes) => {
@@ -67,8 +56,6 @@ fn cg_image(image: &ImageInput) -> Result<CFRetained<CGImage>, OcrError> {
                 .ok_or_else(|| OcrError::new(ErrorKind::InvalidImage))?;
             let space =
                 CGColorSpace::new_device_rgb().ok_or_else(|| OcrError::new(ErrorKind::Backend))?;
-            // Straight RGBA8: alpha last, default byte order. validate() guarantees
-            // data.len() == width * height * 4, so the row length below cannot overflow.
             let bitmap = CGBitmapInfo::from_bits_retain(CGImageAlphaInfo::Last.0);
             // SAFETY: decode is null, and 8-8-8-8 with alpha last is a supported bitmap format.
             unsafe {
@@ -91,15 +78,12 @@ fn cg_image(image: &ImageInput) -> Result<CFRetained<CGImage>, OcrError> {
     }
 }
 
-/// Runs one recognition to its end; the script was checked against the supported list before
-/// the thread started. Returns the answer the caller resolves with.
 fn recognize(image: &ImageInput, language: &str) -> Result<RecognizedText, OcrError> {
     let cg = cg_image(image)?;
     let width = CGImage::width(Some(&cg)) as u32;
     let height = CGImage::height(Some(&cg)) as u32;
     let options = NSDictionary::new();
     // SAFETY: the options dictionary's generic is VNImageOption, as declared, and alloc()'s
-    // uninitialized instance is fully initialized by the initializer.
     let handler = unsafe {
         VNImageRequestHandler::initWithCGImage_options(
             VNImageRequestHandler::alloc(),
@@ -153,8 +137,6 @@ fn recognize(image: &ImageInput, language: &str) -> Result<RecognizedText, OcrEr
     Ok(one_block(lines, languages))
 }
 
-/// Vision reports a box in normalized coordinates with the origin at the image's bottom-left
-/// corner; pixel space has its origin at the top-left, so the y axis flips.
 fn pixel_rect(x: f64, y: f64, w: f64, h: f64, width: u32, height: u32) -> Rect {
     Rect {
         left: (x * f64::from(width)).round() as i32,
@@ -164,7 +146,6 @@ fn pixel_rect(x: f64, y: f64, w: f64, h: f64, width: u32, height: u32) -> Rect {
     }
 }
 
-/// The rectangle's corners, clockwise from the top-left.
 fn corner_points(rect: &Rect) -> Vec<Point> {
     vec![
         Point {
@@ -186,7 +167,6 @@ fn corner_points(rect: &Rect) -> Vec<Point> {
     ]
 }
 
-/// The smallest rectangle covering `rects`; an empty slice gives an empty rectangle.
 fn union_rects(rects: &[Rect]) -> Rect {
     let mut covering = Rect {
         left: 0,
@@ -214,13 +194,10 @@ fn union_rects(rects: &[Rect]) -> Rect {
     covering
 }
 
-/// The joined text: the lines' text separated by newlines, empty when nothing was found.
 fn joined_text(texts: &[&str]) -> String {
     texts.join("\n")
 }
 
-/// Groups every line under one block, because Vision has no block concept: the block's box
-/// covers all its lines and its text joins theirs.
 fn one_block(lines: Vec<TextLine>, languages: Vec<String>) -> RecognizedText {
     if lines.is_empty() {
         return RecognizedText {
@@ -259,7 +236,6 @@ fn one_block(lines: Vec<TextLine>, languages: Vec<String>) -> RecognizedText {
 impl Backend for NativeBackend {
     fn supported_languages(&self) -> BackendFuture<'_, Result<Vec<String>, OcrError>> {
         Box::pin(async {
-            // Vision objects are !Send: they are made and dropped inside the blocking closure.
             nsh_core::prelude::blocking(supported_recognition_languages)
                 .await
                 .map_err(|_| OcrError::new(ErrorKind::Backend))?
@@ -272,7 +248,6 @@ impl Backend for NativeBackend {
         options: &RecognitionOptions,
         done: RecognitionDone,
     ) -> Result<(), OcrError> {
-        // The script is resolved before anything starts, so an unsupported one starts no work.
         let language = options.script.primary_language();
         let supported = supported_recognition_languages()?;
         if !supported.iter().any(|item| item == language) {
@@ -281,19 +256,16 @@ impl Backend for NativeBackend {
         let image = image.clone();
         let language = language.to_owned();
         let work = move || {
-            // A panic in Vision must still answer once, or the caller would hang forever.
             let answer = catch_unwind(AssertUnwindSafe(|| recognize(&image, &language)))
                 .unwrap_or_else(|_| Err(OcrError::new(ErrorKind::Backend)));
             done(answer);
         };
-        // Vision objects are !Send, so the request runs on a thread of its own.
         thread::Builder::new()
             .spawn(work)
             .map_err(|_| OcrError::new(ErrorKind::Backend))?;
         Ok(())
     }
 
-    // Vision cannot stop a running request; the core drops the late answer after a cancel.
     fn cancel_recognition(&self) {}
 }
 

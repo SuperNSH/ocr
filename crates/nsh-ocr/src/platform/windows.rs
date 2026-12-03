@@ -1,12 +1,3 @@
-//! Windows: text recognition through `Windows.Media.Ocr`, one engine per language.
-//!
-//! Every WinRT call runs on the blocking pool and joins its `IAsyncOperation`, so nothing waits
-//! on the engine thread. A started `RecognizeAsync` cannot be stopped: cancel is a no-op here
-//! and the core drops the late answer.
-
-// API surface verified against windows 0.62.2 and windows-future 0.3.2, both pinned in
-// Cargo.toml; `join` is unconditional there - `std` follows the biometrics pin.
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use windows::{
@@ -27,19 +18,16 @@ use crate::{
 
 pub(crate) struct NativeBackend;
 
-/// A WinRT failure while the engine works: `ERR_OCR_BACKEND`, HRESULT in `status()`.
 fn backend_error<T>(result: windows::core::Result<T>) -> Result<T, OcrError> {
     result.map_err(|error| OcrError::new(ErrorKind::Backend).with_status(i64::from(error.code().0)))
 }
 
-/// Bytes Windows cannot decode are a shape problem, not an engine failure.
 fn image_error<T>(result: windows::core::Result<T>) -> Result<T, OcrError> {
     result.map_err(|error| {
         OcrError::new(ErrorKind::InvalidImage).with_status(i64::from(error.code().0))
     })
 }
 
-/// The recognized shapes, extracted first so the mapping below stays a pure function.
 struct RawLine {
     text: String,
     words: Vec<RawWord>,
@@ -50,8 +38,6 @@ struct RawWord {
     rect: Rect,
 }
 
-/// Length is a multiple of four: `ImageInput::validate` already enforced
-/// `data.len() == width * height * 4`, so `chunks_exact` never drops a pixel.
 fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     rgba.as_chunks::<4>()
         .0
@@ -60,7 +46,6 @@ fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// `OcrWord` boxes are f32 pixels from the top-left; round to the nearest integer edge.
 fn int_rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect {
         left: x.round() as i32,
@@ -70,7 +55,6 @@ fn int_rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
-/// The four corners, clockwise from the top-left.
 fn corner_points(rect: &Rect) -> Vec<Point> {
     vec![
         Point {
@@ -92,7 +76,6 @@ fn corner_points(rect: &Rect) -> Vec<Point> {
     ]
 }
 
-/// The smallest rect covering every given rect; an empty slice gives the zero rect.
 fn union_rects(rects: &[Rect]) -> Rect {
     rects
         .iter()
@@ -115,7 +98,6 @@ fn union_rects(rects: &[Rect]) -> Rect {
         })
 }
 
-/// One Windows result becomes one block: Windows reports lines and words, no blocks of its own.
 fn assemble_result(text: String, language: &str, lines: Vec<RawLine>) -> RecognizedText {
     if lines.is_empty() {
         return RecognizedText {
@@ -177,7 +159,6 @@ fn assemble_result(text: String, language: &str, lines: Vec<RawLine>) -> Recogni
     }
 }
 
-/// The BCP-47 tags of the recognizers installed for the user.
 fn recognizer_languages() -> Result<Vec<String>, OcrError> {
     let installed = backend_error(OcrEngine::AvailableRecognizerLanguages())?;
     let mut tags = Vec::new();
@@ -188,8 +169,6 @@ fn recognizer_languages() -> Result<Vec<String>, OcrError> {
     Ok(tags)
 }
 
-/// `RecognizeAsync` reports oversized images as an engine failure; refuse them first as a shape
-/// error instead.
 fn check_dimensions(width: i64, height: i64) -> Result<(), OcrError> {
     let max = i64::from(backend_error(OcrEngine::MaxImageDimension())?);
     if width > max || height > max {
@@ -198,14 +177,11 @@ fn check_dimensions(width: i64, height: i64) -> Result<(), OcrError> {
     Ok(())
 }
 
-/// Encoded bytes become a Bgra8 bitmap through the decoder chain; the decoder refuses anything
-/// it cannot read, which is `ERR_OCR_INVALID_IMAGE`.
 fn decode_bitmap(bytes: &[u8]) -> Result<SoftwareBitmap, OcrError> {
     let stream = backend_error(InMemoryRandomAccessStream::new())?;
     let output = backend_error(stream.GetOutputStreamAt(0))?;
     let writer = backend_error(DataWriter::CreateDataWriter(&output))?;
     backend_error(writer.WriteBytes(bytes))?;
-    // StoreAsync moves the bytes into the stream; the decoder reads the stream, not the writer.
     backend_error(backend_error(writer.StoreAsync())?.join())?;
     backend_error(writer.DetachStream())?;
     backend_error(stream.Seek(0))?;
@@ -223,7 +199,6 @@ fn decode_bitmap(bytes: &[u8]) -> Result<SoftwareBitmap, OcrError> {
     Ok(bitmap)
 }
 
-/// Validated RGBA becomes a Bgra8 bitmap: Windows samples the bytes in BGRA order.
 fn bitmap_from_rgba(width: u32, height: u32, data: &[u8]) -> Result<SoftwareBitmap, OcrError> {
     let width = i32::try_from(width).map_err(|_| OcrError::new(ErrorKind::InvalidImage))?;
     let height = i32::try_from(height).map_err(|_| OcrError::new(ErrorKind::InvalidImage))?;
@@ -233,7 +208,6 @@ fn bitmap_from_rgba(width: u32, height: u32, data: &[u8]) -> Result<SoftwareBitm
         width,
         height,
     ))?;
-    // The writer's buffer still holds the bytes written; hand it to the bitmap without storing.
     let stream = backend_error(InMemoryRandomAccessStream::new())?;
     let output = backend_error(stream.GetOutputStreamAt(0))?;
     let writer = backend_error(DataWriter::CreateDataWriter(&output))?;
@@ -243,8 +217,6 @@ fn bitmap_from_rgba(width: u32, height: u32, data: &[u8]) -> Result<SoftwareBitm
     Ok(bitmap)
 }
 
-/// The whole chain, run on one blocking-pool thread. The language is refused before any pixel
-/// work, so an unsupported script never pays for the bitmap.
 fn recognize(image: &ImageInput, language_tag: &str) -> Result<RecognizedText, OcrError> {
     let language = backend_error(Language::CreateLanguage(&HSTRING::from(language_tag)))?;
     if !backend_error(OcrEngine::IsLanguageSupported(&language))? {
@@ -308,21 +280,16 @@ impl Backend for NativeBackend {
     ) -> Result<(), OcrError> {
         let image = image.clone();
         let language = options.script.primary_language().to_owned();
-        // `done` must fire even if the worker panics, or the caller would wait forever.
         let work = move || {
             let answer = catch_unwind(AssertUnwindSafe(|| recognize(&image, &language)))
                 .unwrap_or_else(|_| Err(OcrError::new(ErrorKind::Backend)));
             done(answer);
         };
-        // The returned handle is a future; dropping it detaches the worker.
         drop(nsh_core::prelude::blocking(work));
         Ok(())
     }
 
-    fn cancel_recognition(&self) {
-        // Windows.Media.Ocr cannot stop a running recognition; the late answer still arrives
-        // through `done` and the core drops it.
-    }
+    fn cancel_recognition(&self) {}
 }
 
 #[cfg(test)]

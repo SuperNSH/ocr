@@ -6,27 +6,21 @@ import {
   useOcrsModels,
   type RgbaImage,
 } from "../../packages/nsh-ocr/src";
-// The `?url` imports ship the model files with the app and give their `asset:/` URLs.
 import detectionModelUrl from "./assets/text-detection.onnx?url";
 import recognitionModelUrl from "./assets/text-recognition.onnx?url";
 
-/** The device's OCR engine, through the Rust crate. */
 const recognizer = new TextRecognizer({ backend: rustBackend() });
 
-/** What the last press showed: the recognized text, or the error's code. */
 const result = signal("Not checked yet");
 
-/** The engine's languages, once supportedLanguages answers. */
 const languages = signal("Checking languages");
 
-/** The model files' state: the Linux and web engines need them, the others' are built in. */
 const models = signal("Loading models");
 
 function codeOf(error: unknown): string {
   return error instanceof OcrError ? error.code : "unknown error";
 }
 
-// A 5x7-ish bitmap font, rendered big and high-contrast so every engine reads it.
 const GLYPHS: Record<string, string[]> = {
   C: ["###", "#  ", "#  ", "#  ", "#  ", "#  ", "###"],
   E: ["###", "#  ", "#  ", "## ", "#  ", "#  ", "###"],
@@ -37,7 +31,6 @@ const GLYPHS: Record<string, string[]> = {
   " ": ["  ", "  ", "  ", "  ", "  ", "  ", "  "],
 };
 
-/** "HELLO OCR" as raw RGBA pixels, white on black. */
 function helloImage(): RgbaImage {
   const text = "HELLO OCR";
   const scale = 12;
@@ -95,7 +88,6 @@ async function loadModels(): Promise<void> {
     await useOcrsModels(new Uint8Array(detection), new Uint8Array(recognition));
     models.set("Models loaded");
   } catch (error: unknown) {
-    // The Apple, Android and Windows engines are built in; they need no model files.
     if (error instanceof OcrError && error.code === "ERR_OCR_NOT_AVAILABLE") {
       models.set("Models not needed");
       return;

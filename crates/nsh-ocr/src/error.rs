@@ -1,36 +1,20 @@
-//! The errors a recognition call reports. Each has a stable code; a message says what to do.
-
 use std::fmt;
 
-/// What went wrong, as a stable code; see [`OcrError::code`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// Text recognition does not exist on this device: no engine, or a target with none.
     NotAvailable,
-    /// The script the options name is not one this recognizer can read.
     UnsupportedLanguage,
-    /// The recognition model files were not provided or are incompatible.
     ModelNotLoaded,
-    /// The image is empty, unreadable, or has the wrong shape.
     InvalidImage,
-    /// An argument is empty or not allowed on this platform.
     InvalidArgument,
-    /// The image file could not be read.
     IoFailed,
-    /// This recognizer is closed; every later call on it refuses.
     Closed,
-    /// The user, the app or the system cancelled the recognition.
     Cancelled,
-    /// The call gave up waiting: the timeout passed with the answer still missing.
     Timeout,
-    /// The platform's recognition engine failed; `status` holds its own code where it gives one.
     Backend,
 }
 
-/// A failed recognition call or language query.
-///
-/// `Display` names the code and the message. Neither holds the image or any user data.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", .kind.message())]
 pub struct OcrError {
@@ -39,36 +23,30 @@ pub struct OcrError {
 }
 
 impl OcrError {
-    /// An error of `kind`, with no platform status.
     pub fn new(kind: ErrorKind) -> Self {
         Self { kind, status: None }
     }
 
-    /// The same error, carrying the platform's own status code.
     #[must_use]
     pub fn with_status(mut self, status: i64) -> Self {
         self.status = Some(status);
         self
     }
 
-    /// What went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
-    /// The platform's status code, when the platform gave one.
     pub fn status(&self) -> Option<i64> {
         self.status
     }
 
-    /// The stable code, such as `ERR_OCR_CANCELLED`. Apps match on this.
     pub fn code(&self) -> &'static str {
         self.kind.code()
     }
 }
 
 impl ErrorKind {
-    /// The stable code of this kind.
     pub fn code(self) -> &'static str {
         match self {
             ErrorKind::NotAvailable => "ERR_OCR_NOT_AVAILABLE",
@@ -84,7 +62,6 @@ impl ErrorKind {
         }
     }
 
-    /// What to do about it, in one sentence.
     pub fn message(self) -> &'static str {
         match self {
             ErrorKind::NotAvailable => "Text recognition is not available on this device.",

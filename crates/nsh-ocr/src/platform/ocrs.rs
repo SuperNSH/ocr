@@ -1,8 +1,3 @@
-//! ocrs text-recognition backend for Linux and wasm32.
-//!
-// Pinned in Cargo.toml: ocrs 0.14.0, rten 0.28.0, image 0.25 (png + jpeg). rten with
-// default-features = false needs model-format features: "rten_format" and "onnx_format".
-
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use ocrs::{
@@ -15,7 +10,6 @@ use crate::input::ImageInput;
 use crate::options::{RecognitionOptions, Script};
 use crate::text::{Point, RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol};
 
-/// The stock ocrs models recognise Latin script only.
 static LANGUAGES: LazyLock<Vec<String>> = LazyLock::new(|| vec!["en".to_string()]);
 
 static MODEL_BYTES: Mutex<Option<ModelBytes>> = Mutex::new(None);
@@ -26,7 +20,6 @@ struct ModelBytes {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A panicking recognition must not poison model access for later calls.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -42,7 +35,6 @@ fn engine_failure() -> OcrError {
     OcrError::new(ErrorKind::Backend)
 }
 
-// Every ocrs engine failure (model mismatch, inference failure) surfaces as ERR_OCR_BACKEND.
 impl From<ocrs::OcrError> for OcrError {
     fn from(_: ocrs::OcrError) -> Self {
         engine_failure()
@@ -50,7 +42,6 @@ impl From<ocrs::OcrError> for OcrError {
 }
 
 fn parse_model(bytes: &[u8]) -> Result<rten::Model, OcrError> {
-    // Model::load takes owned bytes and auto-detects the .rten/.onnx format.
     rten::Model::load(bytes.to_vec()).map_err(|_| model_not_loaded())
 }
 
@@ -65,18 +56,15 @@ fn build_engine(detection: &[u8], recognition: &[u8]) -> Result<OcrEngine, OcrEr
 
 fn refuse_non_latin(options: &RecognitionOptions) -> Result<(), OcrError> {
     if options.script != Script::Latin {
-        // The stock models are Latin-only; refuse before any work starts.
         return Err(OcrError::new(ErrorKind::UnsupportedLanguage));
     }
     Ok(())
 }
 
-/// Text-recognition backend running ocrs with caller-supplied model bytes.
 pub struct OcrsBackend {
     engine: Arc<OcrEngine>,
 }
 
-// OcrEngine is not Debug and its models do not fit a debug dump.
 impl std::fmt::Debug for OcrsBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OcrsBackend")
@@ -84,9 +72,6 @@ impl std::fmt::Debug for OcrsBackend {
 }
 
 impl OcrsBackend {
-    /// Creates a backend from detection and recognition model bytes. Both models
-    /// are parsed eagerly; unreadable or incompatible bytes are
-    /// [`ErrorKind::ModelNotLoaded`].
     pub fn from_model_bytes(detection: Vec<u8>, recognition: Vec<u8>) -> Result<Self, OcrError> {
         let engine = build_engine(&detection, &recognition)?;
         Ok(Self {
@@ -111,13 +96,9 @@ impl Backend for OcrsBackend {
         Ok(())
     }
 
-    fn cancel_recognition(&self) {
-        // Inference cannot be interrupted; the core drops late answers after a cancel.
-    }
+    fn cancel_recognition(&self) {}
 }
 
-/// Stores the model bytes the default backend uses; a later call replaces them.
-/// The bytes are parsed now so broken models fail here, not at first recognition.
 pub fn use_ocrs_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), OcrError> {
     build_engine(&detection, &recognition)?;
     *lock(&MODEL_BYTES) = Some(ModelBytes {
@@ -127,8 +108,6 @@ pub fn use_ocrs_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), O
     Ok(())
 }
 
-/// Default Linux/wasm32 backend: lazily builds one engine from the bytes
-/// registered through [`use_ocrs_models`].
 #[derive(Default)]
 pub(crate) struct NativeBackend {
     engine: Mutex<Option<Arc<OcrEngine>>>,
@@ -152,7 +131,6 @@ impl NativeBackend {
         let built = Arc::new(build_engine(&detection, &recognition)?);
         let mut cached = lock(&self.engine);
         if let Some(existing) = cached.as_ref() {
-            // Two first calls can race the build; reuse whichever engine landed first.
             return Ok(Arc::clone(existing));
         }
         *cached = Some(Arc::clone(&built));
@@ -162,7 +140,6 @@ impl NativeBackend {
 
 impl Backend for NativeBackend {
     fn supported_languages(&self) -> BackendFuture<'_, Result<Vec<String>, OcrError>> {
-        // Answers without models: the stock models only ever recognise English.
         Box::pin(async { Ok(LANGUAGES.clone()) })
     }
 
@@ -178,13 +155,9 @@ impl Backend for NativeBackend {
         Ok(())
     }
 
-    fn cancel_recognition(&self) {
-        // Inference cannot be interrupted; the core drops late answers after a cancel.
-    }
+    fn cancel_recognition(&self) {}
 }
 
-/// Answers 'done' exactly once even when inference panics (ocrs 0.14 has reachable
-/// panics); AssertUnwindSafe is sound because the torn state is never reused.
 fn answer(engine: &OcrEngine, image: &ImageInput, done: RecognitionDone) {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_recognition(engine, image)
@@ -197,14 +170,11 @@ fn answer(engine: &OcrEngine, image: &ImageInput, done: RecognitionDone) {
 
 #[cfg(target_arch = "wasm32")]
 fn deliver(engine: Arc<OcrEngine>, image: ImageInput, done: RecognitionDone) {
-    // No threads on wasm32: run inline; 'done' still fires exactly once, synchronously.
     answer(&engine, &image, done);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn deliver(engine: Arc<OcrEngine>, image: ImageInput, done: RecognitionDone) {
-    // Builder::spawn consumes its closure even on failure, so the job sits in a
-    // shared slot: exactly one of the worker or the inline fallback resolves 'done'.
     let job = Arc::new(Mutex::new(Some((engine, image, done))));
     let worker = {
         let job = Arc::clone(&job);
@@ -219,7 +189,6 @@ fn deliver(engine: Arc<OcrEngine>, image: ImageInput, done: RecognitionDone) {
         .spawn(worker)
         .is_err()
     {
-        // Thread exhaustion: resolve inline so the call never hangs.
         if let Some((engine, image, done)) = lock(&job).take() {
             answer(&engine, &image, done);
         }
@@ -232,7 +201,6 @@ fn run_recognition(engine: &OcrEngine, image: &ImageInput) -> Result<RecognizedT
     let line_rects = engine.find_text_lines(&input, &words);
     let lines = engine.recognize_text(&input, &line_rects)?;
     let mapped: Vec<TextLine> = lines.iter().flatten().map(map_ocrs_line).collect();
-    // '\n'-joining the recognized lines' texts is exactly what get_text computes.
     let text = mapped
         .iter()
         .map(|line| line.text.as_str())
@@ -271,7 +239,6 @@ fn map_ocrs_line(line: &OcrsTextLine) -> TextLine {
     let elements: Vec<TextElement> = line.words().map(|word| map_word(&word)).collect();
     let bounding_box = union_all(elements.iter().map(|element| &element.bounding_box))
         .unwrap_or_else(|| {
-            // A line of only spaces yields no words; use the union of its char rects.
             let chars = line.bounding_rect();
             map_rect(chars.top(), chars.left(), chars.bottom(), chars.right())
         });
@@ -338,7 +305,6 @@ fn map_char(character: &TextChar) -> TextSymbol {
     }
 }
 
-/// ocrs geometry is top/left/bottom/right integers, the same edges our Rect stores.
 fn map_rect(top: i32, left: i32, bottom: i32, right: i32) -> Rect {
     Rect {
         left,
@@ -357,7 +323,6 @@ fn union_rect(a: &Rect, b: &Rect) -> Rect {
     }
 }
 
-/// Union of rects. Union with itself copies the first rect, so no Rect clone is needed.
 fn union_all<'a>(rects: impl Iterator<Item = &'a Rect>) -> Option<Rect> {
     let mut union: Option<Rect> = None;
     for rect in rects {
@@ -369,11 +334,8 @@ fn union_all<'a>(rects: impl Iterator<Item = &'a Rect>) -> Option<Rect> {
     union
 }
 
-/// Groups the recognized lines under one TextBlock; ocrs has no block concept.
-/// 'text' is the '\n'-joined line texts, identical to OcrEngine::get_text's output.
 fn build_recognized_text(lines: Vec<TextLine>, text: String) -> RecognizedText {
     let Some(bounding_box) = union_all(lines.iter().map(|line| &line.bounding_box)) else {
-        // No lines means no text found: success with empty text and no blocks.
         return RecognizedText {
             text,
             blocks: Vec::new(),
@@ -414,7 +376,6 @@ mod tests {
     use crate::options::{RecognitionOptions, Script};
     use crate::text::{Point, Rect, TextElement, TextLine};
 
-    // 2x1 RGB PNG (red then green pixel), authored outside the image crate.
     const TINY_PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 2,
         0, 0, 0, 123, 64, 232, 221, 0, 0, 0, 15, 73, 68, 65, 84, 120, 218, 99, 248, 207, 192, 192,
@@ -422,8 +383,6 @@ mod tests {
         130,
     ];
 
-    // No test stores valid models, so the process-wide MODEL_BYTES stays empty and
-    // the model-less assertions below hold under any test ordering.
     fn rgba() -> ImageInput {
         ImageInput::Rgba {
             width: 1,
@@ -439,7 +398,6 @@ mod tests {
         }
     }
 
-    /// Returns a done-callback plus a flag recording whether it ever fired.
     fn tracking_done() -> (RecognitionDone, Arc<AtomicBool>) {
         let fired = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&fired);

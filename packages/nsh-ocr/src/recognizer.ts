@@ -5,7 +5,6 @@ import { SCRIPT_LANGUAGES, type RecognitionOptions, type Script } from "./option
 import { rustBackend } from "./rust";
 import type { RecognizedText } from "./text";
 
-/** The arguments of `processImage`, with the recognizer's names. */
 export interface RecognizeArgs {
   image: ImageInput;
   options?: RecognitionOptions;
@@ -13,11 +12,6 @@ export interface RecognizeArgs {
 
 type Outcome = { ok: true; value: RecognizedText } | { ok: false; error: OcrError };
 
-/**
- * Text recognition, with the recognizers' names. It runs on the Rust crate unless it is given
- * another backend. Recognition is compute, not UI: calls run concurrently, and each resolves
- * exactly once.
- */
 export class TextRecognizer {
   private readonly backend: OcrBackend;
   private readonly script: Script;
@@ -29,7 +23,6 @@ export class TextRecognizer {
     this.script = options.script ?? "latin";
   }
 
-  /** The BCP-47 languages the backend can recognise now. */
   async supportedLanguages(): Promise<string[]> {
     try {
       return await this.backend.supportedLanguages();
@@ -38,20 +31,12 @@ export class TextRecognizer {
     }
   }
 
-  /**
-   * Recognises text in `image`. An image with no text resolves with empty `text` and no blocks;
-   * every failure rejects with an `OcrError` that has its code. A closed recognizer refuses with
-   * `ERR_OCR_CLOSED`, and a zero `timeoutMs` is `ERR_OCR_INVALID_ARGUMENT`. With `timeoutMs` set,
-   * the call gives up at the deadline with `ERR_OCR_TIMEOUT` and the late answer is dropped.
-   */
   processImage(image: ImageInput, options: RecognitionOptions = {}): Promise<RecognizedText> {
     try {
       validateImageInput(image);
       if (options.timeoutMs !== undefined && !(options.timeoutMs > 0)) {
         throw ocrError("ERR_OCR_INVALID_ARGUMENT");
       }
-      // A script outside the five is refused here as the Rust bridge refuses it, so a
-      // memory backend sees the same validation the native one does.
       if (options.script !== undefined && !(options.script in SCRIPT_LANGUAGES)) {
         throw ocrError("ERR_OCR_INVALID_ARGUMENT");
       }
@@ -73,7 +58,6 @@ export class TextRecognizer {
       this.pending.add(settle);
       if (options.timeoutMs !== undefined) {
         timer = setTimeout(() => {
-          // The race is local, like the core's sleep: no backend stop, so sibling calls are untouched.
           settle({ ok: false, error: ocrError("ERR_OCR_TIMEOUT") });
         }, options.timeoutMs);
       }
@@ -81,7 +65,6 @@ export class TextRecognizer {
       try {
         running = this.backend.processImage(image, this.optionsFor(options));
       } catch (error: unknown) {
-        // A backend may throw before returning its promise; that rejects the call like any failure.
         running = Promise.reject(error);
       }
       running.then(
@@ -91,15 +74,10 @@ export class TextRecognizer {
     });
   }
 
-  /**
-   * Resolves every pending call with `ERR_OCR_CANCELLED` and asks the backend to stop. Resolves
-   * `true` when anything was pending.
-   */
   async cancel(): Promise<boolean> {
     return this.drain();
   }
 
-  /** Cancels in-flight calls and marks the recognizer closed. Idempotent. */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -107,14 +85,12 @@ export class TextRecognizer {
     await this.backend.close();
   }
 
-  /** The options the backend sees: the call's script, or the recognizer's default (`latin`). */
   private optionsFor(options: RecognitionOptions): RecognitionOptions {
     const effective: RecognitionOptions = { script: options.script ?? this.script };
     if (options.timeoutMs !== undefined) effective.timeoutMs = options.timeoutMs;
     return effective;
   }
 
-  /** Ends every pending call as cancelled, and asks the backend to stop when any ended. */
   private async drain(): Promise<boolean> {
     const settles = [...this.pending];
     this.pending.clear();

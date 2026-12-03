@@ -2,17 +2,14 @@ import { expect, test } from "nsh/test";
 import { TextRecognizer, memoryBackend, useOcrsModels, type ImageInput, type RecognizedText } from "../src";
 import { MESSAGES, OcrError, type OcrErrorCode } from "../src/errors";
 
-/** Any non-empty payload: validation passes, and the memory backend decodes nothing. */
 function image(): ImageInput {
   return { encoded: new Uint8Array([1, 2, 3, 4]) };
 }
 
-/** A minimal successful answer carrying `label` as the joined text. */
 function text(label: string): RecognizedText {
   return { text: label, blocks: [] };
 }
 
-/** Yields microtasks until `ready` holds, so a call has reached the backend. */
 async function settle(ready: () => boolean): Promise<void> {
   for (let turn = 0; turn < 50 && !ready(); turn += 1) await Promise.resolve();
   if (!ready()) throw new Error("the call never reached the backend");
@@ -34,7 +31,6 @@ const CODES: OcrErrorCode[] = [
 test("an RGBA size mismatch is refused as an invalid image", async () => {
   const backend = memoryBackend();
   const recognizer = new TextRecognizer({ backend });
-  // 2x2 RGBA needs 16 bytes; 15 is a torn read.
   const torn = { width: 2, height: 2, data: new Uint8Array(15) };
   await expect(recognizer.processImage(torn)).rejects.toMatchObject({
     code: "ERR_OCR_INVALID_IMAGE",
@@ -62,7 +58,6 @@ test("empty encoded bytes are refused as an invalid image", async () => {
     code: "ERR_OCR_INVALID_IMAGE",
   });
   expect(backend.started()).toBe(0);
-  // Non-empty bytes pass validation and reach the backend.
   const call = recognizer.processImage(image());
   await settle(() => backend.pending());
   expect(backend.finishRecognition(text("decoded"))).toBe(true);
@@ -93,7 +88,6 @@ test("a platform status is kept with its error", async () => {
   const call = recognizer.processImage(image());
   await settle(() => backend.pending());
   expect(backend.finishRecognition("ERR_OCR_BACKEND")).toBe(true);
-  // The status itself stays on the Rust side; the code and its frozen wording travel together.
   await expect(call).rejects.toMatchObject({
     code: "ERR_OCR_BACKEND",
     message: MESSAGES["ERR_OCR_BACKEND"],
@@ -136,9 +130,6 @@ test("a model error resolves with the model code", async () => {
 });
 
 test("useOcrsModels rejects junk bytes with the host's honest code", async () => {
-  // The two honest outcomes per host: an ocrs engine (Linux, web) fails to parse the
-  // bytes, an engine that needs no models refuses the call. CI's ubuntu job hits the
-  // first, a macOS host the second.
   const junk = new Uint8Array([1, 2, 3]);
   const failure = await useOcrsModels(junk, junk).then(
     () => {
