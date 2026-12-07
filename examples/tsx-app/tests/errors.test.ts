@@ -1,6 +1,14 @@
 import { expect, test } from "nsh/test";
-import { TextRecognizer, memoryBackend, useOcrsModels, type ImageInput, type RecognizedText } from "../src";
-import { MESSAGES, OcrError, type OcrErrorCode } from "../src/errors";
+import {
+  MESSAGES,
+  OcrError,
+  TextRecognizer,
+  memoryBackend,
+  useOcrsModels,
+  type ImageInput,
+  type OcrErrorCode,
+  type RecognizedText,
+} from "nsh-ocr";
 
 function image(): ImageInput {
   return { encoded: new Uint8Array([1, 2, 3, 4]) };

@@ -1,6 +1,6 @@
 export { TextRecognizer, type RecognizeArgs } from "./recognizer";
 export { type OcrBackend } from "./backend";
-export { OcrError, ocrError, asOcrError, type OcrErrorCode } from "./errors";
+export { MESSAGES, OcrError, ocrError, asOcrError, type OcrErrorCode } from "./errors";
 export { memoryBackend, type MemoryOcr, type MemoryOcrConfig } from "./memory";
 export { type ImageInput, type RgbaImage } from "./input";
 export { type Script, type RecognitionOptions, SCRIPT_LANGUAGES } from "./options";

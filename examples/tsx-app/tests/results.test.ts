@@ -5,7 +5,7 @@ import {
   memoryBackend,
   type ImageInput,
   type RecognizedText,
-} from "../src";
+} from "nsh-ocr";
 
 function image(): ImageInput {
   return { encoded: new Uint8Array([1, 2, 3, 4]) };
