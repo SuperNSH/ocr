@@ -9,7 +9,7 @@ Status words:
 - **Accepted**: the name is accepted and passed on, but the platform does nothing with it.
 - **Platform only**: the effect exists on a device and no CI runner can show it; the test checks what the library passes on.
 
-Every row is written against the frozen design; CI runs every named test on every push, and they are green on `master`'s runs.
+Every row is written against the frozen design; CI runs every named test on every push.
 
 Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 

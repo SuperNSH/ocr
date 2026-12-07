@@ -24,11 +24,11 @@ The rules behind the gates:
 - **Parity.** Every public API of the two references has a row in `docs/parity.md`.
 - **Layout.** `src/` and `tsx/` at the repository root, like biometrics: same names, same behaviour, same error wording in Rust and TSX.
 
-Every gate runs in GitHub Actions on every push, and CI has run green on `master` since 2026-11-11; the claims below are backed by those runs (AGENTS.md).
+Every gate runs in GitHub Actions on every push.
 
 ## Errors
 
-Ten kinds, each with a stable code and a frozen message, identical in the Rust crate (`ErrorKind`, `src/error.rs`) and the TS package (`OcrErrorCode`, `src/errors.ts`). `OcrError` can carry a platform status (`with_status`) next to the kind; the kind is what callers switch on.
+Ten kinds, each with a stable code and a frozen message, identical in the Rust crate (`ErrorKind`, `src/error.rs`) and the TS package (`OcrErrorCode`, `tsx/errors.ts`). `OcrError` can carry a platform status (`with_status`) next to the kind; the kind is what callers switch on.
 
 | Kind | Code | Message | When it happens | Reference failure it covers |
 |---|---|---|---|---|
@@ -47,7 +47,7 @@ Ten kinds, each with a stable code and a frozen message, identical in the Rust c
 
 The matrix below is frozen: these rows, these names, these files, in both languages. Do not rename a test, do not add a row; a case found missing goes under "Known gaps" as untested, never as a silent contract change. Rust tests live in `tests/`, TypeScript tests in `examples/tsx-app/tests/`, and both drive only `FakeBackend` / `memoryBackend`.
 
-| # | Tests | Rust fn | TypeScript `it()` | What the references do there |
+| # | Tests | Rust fn | TypeScript `test()` | What the references do there |
 |---|---|---|---|---|
 | 1 | `recognizer.rs` / `recognizer.test.ts` | `a_call_resolves_once_with_the_recognized_text` | a call resolves once with the recognized text | Flutter's `processImage` resolves once with the whole `RecognizedText`; ours resolves exactly once even when a cancel, timeout or drop races the answer. |
 | 2 | `recognizer.rs` / `recognizer.test.ts` | `concurrent_calls_each_resolve_once` | concurrent calls each resolve once | Flutter keeps one recognizer instance, the RN module builds a fresh client per call, and neither gates overlapping calls; recognition is compute, not a prompt, so each call gets its own answer. |

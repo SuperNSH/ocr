@@ -42,7 +42,7 @@ The demo in `examples/demo` shows the engine's supported languages, loads the oc
 
 - **macOS:** the app is signed ad hoc, not notarized, and needs macOS 14 or later. macOS quarantines what a browser downloads, so clear that before opening it: `xattr -dr com.apple.quarantine <the unzipped .app>`.
 - **iOS simulator:** an arm64 simulator build, so it needs Xcode with an iOS simulator runtime on an Apple silicon Mac. Unzip it and install it on a booted simulator with `xcrun simctl install booted <the unzipped .app>`, or drag the `.app` onto the simulator window.
-- **Android:** the APK carries ML Kit's Latin recognizer only. The other four scripts' recognizers are not bundled, so they answer `ERR_OCR_UNSUPPORTED_LANGUAGE` on the device.
+- **Android:** the APK carries ML Kit's Latin recognizer only. The other four scripts' recognizers are not bundled, so calls for them fail with `ERR_OCR_BACKEND` on the device.
 
 ## Install and use it in Rust
 

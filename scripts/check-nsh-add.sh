@@ -15,7 +15,8 @@ cd "$app"
 echo '{ "name": "consumer", "id": "dev.supernsh.consumer", "entry": "App.tsx" }' > nsh.json
 cat > App.tsx <<'TSX'
 import { mount, Text } from "nsh";
-import { TextRecognizer, memoryBackend } from "nsh-ocr";
+import { TextRecognizer } from "nsh-ocr";
+import { memoryBackend } from "nsh-ocr/memory";
 import { rustBackend } from "nsh-ocr/rust";
 
 const recognizer = new TextRecognizer({ backend: memoryBackend() });
