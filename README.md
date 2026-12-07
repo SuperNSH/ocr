@@ -125,7 +125,7 @@ The demo's `examples/demo/fetch-models.sh` downloads the pinned model files; the
 
 Limits:
 
-- **No CI runner holds an engine or a device.** The tests drive `FakeBackend` and `memoryBackend`; the platform bridges are compiled for their targets, and their pure mapping functions have unit tests. Recognition itself is checked by hand through the demo builds, and on the web.
+- **CI does not exercise the Apple, Android or Windows engines, or hold a camera or device.** The Rust and TSX suites drive `FakeBackend` and `memoryBackend`; the demo test on Linux runs ocrs with the fetched models but only checks that the call settles, not the recognized text. The platform bridges are compiled for their targets, and their pure mapping functions have unit tests. Recognition on the other engines is checked by hand through the demo builds, and on the web.
 - **Cancel does not stop a platform engine.** `cancel()` and `close()` resolve pending calls with `ERR_OCR_CANCELLED` and ask the backend to stop; a late platform answer is dropped. A dropped call does the same.
 - **A timeout frees the caller, not the engine.** `timeoutMs` resolves the call with `ERR_OCR_TIMEOUT` and the late answer is dropped.
 - **Linux and web support Latin only.** ocrs' public models read Latin script; any other script is `ERR_OCR_UNSUPPORTED_LANGUAGE`.
@@ -153,7 +153,7 @@ CI runs on every push to `master` and on pull requests:
 - **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.8.1 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those nine builds.
 - **Pages**, on `master` only: the demo's web build is deployed to GitHub Pages at https://supernsh.github.io/ocr/.
 
-CI does **not** hold a camera, a real recognition engine or a device, and does not run an Android emulator or an iOS simulator. The bridges' runtime behavior on real hardware stays unverified there.
+CI does **not** exercise the Apple, Android or Windows engines, hold a camera or device, or run an Android emulator or an iOS simulator. The Linux demo test runs ocrs with the fetched models, but only checks that the call settles; the bridges' runtime behavior on real hardware stays unverified there.
 
 ## Development
 
