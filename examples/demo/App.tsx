@@ -5,7 +5,7 @@ import {
   rustBackend,
   useOcrsModels,
   type RgbaImage,
-} from "../../packages/nsh-ocr/src";
+} from "nsh-ocr";
 import detectionModelUrl from "./assets/text-detection.onnx?url";
 import recognitionModelUrl from "./assets/text-recognition.onnx?url";
 

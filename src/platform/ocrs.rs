@@ -188,10 +188,9 @@ fn deliver(engine: Arc<OcrEngine>, image: ImageInput, done: RecognitionDone) {
         .name("nsh-ocr-recognition".to_string())
         .spawn(worker)
         .is_err()
+        && let Some((engine, image, done)) = lock(&job).take()
     {
-        if let Some((engine, image, done)) = lock(&job).take() {
-            answer(&engine, &image, done);
-        }
+        answer(&engine, &image, done);
     }
 }
 
