@@ -24,11 +24,11 @@ The rules behind the gates:
 - **Parity.** Every public API of the two references has a row in `docs/parity.md`.
 - **Layout.** `src/` and `tsx/` at the repository root, like biometrics: same names, same behaviour, same error wording in Rust and TSX.
 
-Every gate runs in GitHub Actions on every push, and CI has run green on `master` since 2026-11-11; the claims below are backed by those runs (AGENTS.md).
+Every gate runs in GitHub Actions on every push.
 
 ## Errors
 
-Ten kinds, each with a stable code and a frozen message, identical in the Rust crate (`ErrorKind`, `src/error.rs`) and the TS package (`OcrErrorCode`, `src/errors.ts`). `OcrError` can carry a platform status (`with_status`) next to the kind; the kind is what callers switch on.
+Ten kinds, each with a stable code and a frozen message, identical in the Rust crate (`ErrorKind`, `src/error.rs`) and the TS package (`OcrErrorCode`, `tsx/errors.ts`). `OcrError` can carry a platform status (`with_status`) next to the kind; the kind is what callers switch on.
 
 | Kind | Code | Message | When it happens | Reference failure it covers |
 |---|---|---|---|---|
@@ -47,7 +47,7 @@ Ten kinds, each with a stable code and a frozen message, identical in the Rust c
 
 The matrix below is frozen: these rows, these names, these files, in both languages. Do not rename a test, do not add a row; a case found missing goes under "Known gaps" as untested, never as a silent contract change. Rust tests live in `tests/`, TypeScript tests in `examples/tsx-app/tests/`, and both drive only `FakeBackend` / `memoryBackend`.
 
-| # | Tests | Rust fn | TypeScript `it()` | What the references do there |
+| # | Tests | Rust fn | TypeScript `test()` | What the references do there |
 |---|---|---|---|---|
 | 1 | `recognizer.rs` / `recognizer.test.ts` | `a_call_resolves_once_with_the_recognized_text` | a call resolves once with the recognized text | Flutter's `processImage` resolves once with the whole `RecognizedText`; ours resolves exactly once even when a cancel, timeout or drop races the answer. |
 | 2 | `recognizer.rs` / `recognizer.test.ts` | `concurrent_calls_each_resolve_once` | concurrent calls each resolve once | Flutter keeps one recognizer instance, the RN module builds a fresh client per call, and neither gates overlapping calls; recognition is compute, not a prompt, so each call gets its own answer. |
@@ -82,7 +82,7 @@ Cases the references handle that no matrix row above tests:
 
 - Non-empty `Encoded` bytes a platform decoder cannot decode: the references fail this inside the platform (ML Kit's `InputImage`, `CGImageSource`, `BitmapDecoder`), and our contract makes it the backend's `ERR_OCR_INVALID_IMAGE`; the matrix only refuses empty or mis-shaped input at validation (rows 12-14). The ocrs decoder's refusal is unit-tested (`decode_encoded_rejects_garbage_as_invalid_image` in `platform/ocrs.rs`, run on the Linux runner); the Apple, Android and Windows refusals compile only.
 - The platform conversions — Vision's normalized bottom-left boxes to pixel top-left rects, Windows' RGBA-to-BGRA — mirror the references' mapping layers and are covered by inline unit tests inside the platform files. Cross-target clippy's `--all-targets` compiles every bridge's tests on its own target, android and wasm included; they still only run where a CI runner's OS matches the bridge (apple on macOS, windows on Windows, ocrs on Linux), so the android and wasm bridges' tests never run.
-- No CI runner holds a real engine: every matrix row drives `FakeBackend` or `memoryBackend`, and CI has no emulator or device job, so recognition is not exercised by an automated test. The demo is built for nine targets and published — the `latest` release's downloads and the web demo on Pages — so recognition can be checked by hand on every platform, not Android alone.
+- No CI runner exercises the Apple, Android or Windows engines, or holds a camera or device: the matrix rows drive `FakeBackend` or `memoryBackend`, and CI has no emulator or device job. The Linux runner does run ocrs through `examples/demo`'s `nsh test`, with the fetched models, but the test only checks that the call settles, not the recognized text. The demo is built for nine targets and published — the `latest` release's downloads and the web demo on Pages — so recognition can be checked by hand on every platform, not Android alone.
 
 Two limits on the TypeScript side, named by the audit: a TS promise cannot be dropped, so row 8's TS test drives `cancel()` instead of dropping the call; and the platform status (row 17) is a Rust-side field that does not cross the bridge, so the TS test pins the code and the frozen message.
 
