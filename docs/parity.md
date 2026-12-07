@@ -11,7 +11,7 @@ Status words:
 
 Every row is written against the frozen design; CI runs every named test on every push, and they are green on `master`'s runs.
 
-Rust test names are in `crates/nsh-ocr/tests/`. TypeScript tests are in `packages/nsh-ocr/tests/`.
+Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 
 ## Methods of Flutter's `TextRecognizer`
 
@@ -89,7 +89,7 @@ Rust test names are in `crates/nsh-ocr/tests/`. TypeScript tests are in `package
 
 ## Errors
 
-The references surface failures as opaque plugin errors (`TextRecognizerError` with the exception text on Android, `FlutterError` codes or `NSError` on iOS, `CodedException` in the React Native module). Every failure mode maps to one code here. The mapping lives in `crates/nsh-ocr/src/error.rs` and the bridge files.
+The references surface failures as opaque plugin errors (`TextRecognizerError` with the exception text on Android, `FlutterError` codes or `NSError` on iOS, `CodedException` in the React Native module). Every failure mode maps to one code here. The mapping lives in `src/error.rs` and the bridge files.
 
 | Reference surface | Code here | Produced by | Status | Covered by |
 |---|---|---|---|---|

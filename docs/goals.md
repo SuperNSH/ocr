@@ -1,6 +1,6 @@
 # Goals
 
-`nsh-ocr` recognises text in images for Native Shell apps. It is a Rust crate, `crates/nsh-ocr` (lib `nsh_ocr`), and a TypeScript package, `packages/nsh-ocr`, laid out like `SuperNSH/biometrics`: the same names and the same behaviour on both sides, and every behaviour tested in both languages. Recognition runs on the platform's engine — Vision on Apple, ML Kit text recognition v2 on Android, `Windows.Media.Ocr` on Windows, `ocrs` on Linux and web (wasm32) — and every other target answers `ERR_OCR_NOT_AVAILABLE`.
+`nsh-ocr` recognises text in images for Native Shell apps. It is a Rust crate at the repository root (lib `nsh_ocr`) with its TypeScript in `tsx/`, laid out like `SuperNSH/biometrics`: the same names and the same behaviour on both sides, and every behaviour tested in both languages. Recognition runs on the platform's engine — Vision on Apple, ML Kit text recognition v2 on Android, `Windows.Media.Ocr` on Windows, `ocrs` on Linux and web (wasm32) — and every other target answers `ERR_OCR_NOT_AVAILABLE`.
 
 It follows two API references and four engines (the full catalogue is in `docs/decisions.md`):
 
@@ -15,14 +15,14 @@ The gates, all in `.github/workflows/ci.yml`:
 - `cargo fmt --all -- --check` (ubuntu-latest).
 - `cargo clippy -p nsh-ocr --all-targets --all-features -- -D warnings`, then `cargo test -p nsh-ocr --all-features --no-fail-fast`, on ubuntu-latest, macos-latest and windows-latest, fail-fast off.
 - Cross-target clippy — `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-linux-android` (biometrics' NDK env block) and `wasm32-unknown-unknown` — with `cargo clippy -p nsh-ocr --target <target> --all-targets --all-features -- -D warnings`. `--all-targets` parses each bridge's inline unit tests on its own target, where no runner can run them (the android and wasm bridges' only CI check).
-- TypeScript under NSH v0.8.0, for `packages/nsh-ocr` and `examples/demo`: `nsh check`; `nsh build` with no warning in its log; `nsh test`. The job runs `examples/demo/fetch-models.sh` first, because the demo's bundle imports the model files.
+- TypeScript under NSH v0.8.1: in `examples/tsx-app`, `nsh check`, `nsh build` with no warning in its log, and `nsh test`; in `examples/demo`, the same three checks. The job runs `examples/demo/fetch-models.sh` first, because the demo's bundle imports the model files.
 
 The rules behind the gates:
 
 - **Resolve exactly once.** Every operation ends in success, a coded error, or a cancel. It never hangs, and a late platform answer that arrives after the call resolved is dropped.
 - **No panics in any bridge.** No JNI callback, Vision handler, Windows async join or ocrs call may panic; every failure becomes a coded error.
 - **Parity.** Every public API of the two references has a row in `docs/parity.md`.
-- **Layout.** `crates/nsh-ocr` plus `packages/nsh-ocr`, like biometrics: same names, same behaviour, same error wording in Rust and TSX.
+- **Layout.** `src/` and `tsx/` at the repository root, like biometrics: same names, same behaviour, same error wording in Rust and TSX.
 
 Every gate runs in GitHub Actions on every push, and CI has run green on `master` since 2026-11-11; the claims below are backed by those runs (AGENTS.md).
 
@@ -45,7 +45,7 @@ Ten kinds, each with a stable code and a frozen message, identical in the Rust c
 
 ## Edge cases
 
-The matrix below is frozen: these rows, these names, these files, in both languages. Do not rename a test, do not add a row; a case found missing goes under "Known gaps" as untested, never as a silent contract change. Rust tests live in `crates/nsh-ocr/tests/`, TypeScript tests in `packages/nsh-ocr/tests/`, and both drive only `FakeBackend` / `memoryBackend`.
+The matrix below is frozen: these rows, these names, these files, in both languages. Do not rename a test, do not add a row; a case found missing goes under "Known gaps" as untested, never as a silent contract change. Rust tests live in `tests/`, TypeScript tests in `examples/tsx-app/tests/`, and both drive only `FakeBackend` / `memoryBackend`.
 
 | # | Tests | Rust fn | TypeScript `it()` | What the references do there |
 |---|---|---|---|---|
