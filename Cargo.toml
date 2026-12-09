@@ -1,7 +1,7 @@
 [package]
 name = "nsh-ocr"
 description = "Recognise text in images for Native Shell apps: Apple Vision, Android ML Kit, Windows Media.Ocr and ocrs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/SuperNSH/ocr"
