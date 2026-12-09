@@ -46,5 +46,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 
 [dev-dependencies]
 nsh-engine = { version = "0.9.0", default-features = false }
-nsh-testing = { version = "0.9.0", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "test-util"] }
+
+# nsh-testing 0.9.0 does not compile for wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+nsh-testing = { version = "0.9.0", default-features = false }
