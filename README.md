@@ -146,11 +146,11 @@ Limits:
 CI runs on every push to `master` and on pull requests:
 
 - **Format**: `cargo fmt --all -- --check` for the root crate and `examples/rust-app`.
-- **Rust** on Linux, macOS and Windows: Clippy with `-D warnings` over all targets and the test suite for `nsh-ocr` and `examples/rust-app`.
+- **Rust** on Linux, macOS and Windows: Clippy with `-D warnings` over all targets and the test suite for `nsh-ocr` and `examples/rust-app`. The macOS job also runs Clippy with `--all-targets` for iOS and the iOS simulator.
 - **Package**: `scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`, which installs the packaged `.crate` into a fresh TSX app with `nsh add --path` and checks the three exports.
-- **Cross-check** for iOS, the iOS simulator, Android and wasm: Clippy with `--all-targets`, which compiles each platform's code and its inline tests.
+- **Cross-check** for Android and wasm: Clippy with `--all-targets`, which compiles each platform's code and its inline tests.
 - **TypeScript**: `nsh check`, `nsh build` with no warnings, and `nsh test` in `examples/tsx-app`; the same three in `examples/demo`, with the model files fetched first.
-- **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.11.0 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those nine builds.
+- **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.11.0 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those nine builds. The Apple builds are added when their Macs finish; until then the release keeps the previous ones and says so.
 - **Pages**, on `master` only: the demo's web build is deployed to GitHub Pages at https://supernsh.github.io/ocr/.
 
 CI does **not** exercise the Apple, Android or Windows engines, hold a camera or device, or run an Android emulator or an iOS simulator. The Linux demo test runs ocrs with the fetched models, but only checks that the call settles; the bridges' runtime behavior on real hardware stays unverified there.
