@@ -164,6 +164,14 @@ fn recognize(
         GET_CLIENT,
         &[JValue::Object(&options)],
     )?;
+    let held = env.new_global_ref(&client)?;
+    // why: closing the client is the one way to make ML Kit give up a task in flight.
+    stop.on_stop(move || {
+        let _ = with_env(|env, _| {
+            close(env, held.as_obj());
+            Ok(())
+        });
+    });
     let text = await_text(env, &tasks, &client, &input);
     let answer = text.and_then(|text| read_text(env, &text));
     clear(env);

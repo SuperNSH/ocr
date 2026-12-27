@@ -35,6 +35,7 @@ impl Stop {
     #[cfg(any(
         all(test, not(target_arch = "wasm32")),
         target_vendor = "apple",
+        target_os = "android",
         target_os = "windows"
     ))]
     pub fn on_stop(&self, hook: impl FnOnce() + Send + 'static) {
