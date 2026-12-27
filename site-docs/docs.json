@@ -1,0 +1,112 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "ocr",
+  "name": "nsh-ocr",
+  "shortName": "OCR",
+  "tagline": "On-device text recognition for Native Shell Rust and TSX apps, using each platform's engine.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-ocr",
+    "rust": "cargo add nsh-ocr"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux",
+    "Web"
+  ],
+  "features": [
+    {
+      "title": "Platform engines",
+      "body": "Apple Vision, ML Kit on Android, Windows.Media.Ocr, and ocrs on Linux and the web."
+    },
+    {
+      "title": "Positions included",
+      "body": "Results carry text with bounding boxes and corner points. How deep the tree goes depends on the engine."
+    },
+    {
+      "title": "One result per call",
+      "body": "Cancel, close and timeout each answer a pending call once. A late engine result is dropped."
+    },
+    {
+      "title": "Bytes, pixels or a path",
+      "body": "Pass encoded PNG or JPEG bytes or RGBA pixels. TSX also takes a file path."
+    },
+    {
+      "title": "Test backends",
+      "body": "FakeBackend in Rust and memoryBackend() in TSX let a test finish each recognition."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/screens/receipt.tsx",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/receipt.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/recognizing-text",
+          "file": "guides/recognizing-text.md",
+          "title": "Recognizing Text",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/platform-setup",
+          "file": "guides/platform-setup.md",
+          "title": "Platform Setup",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Recognize Screen",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "Rust & TSX API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
