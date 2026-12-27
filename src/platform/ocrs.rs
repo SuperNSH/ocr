@@ -24,6 +24,8 @@ use crate::text::{Point, RecognizedText, Rect, TextBlock, TextElement, TextLine,
 // why: ocrs pads word boxes by 3 px and drops regions under 100 px² of its input, so huge pictures lose letter edges.
 const LONGEST_SIDE: u32 = 2400;
 
+const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
+
 static LANGUAGES: LazyLock<Vec<String>> = LazyLock::new(|| vec!["en".to_string()]);
 
 static ENGINE: Mutex<Option<Arc<OcrEngine>>> = Mutex::new(None);
@@ -360,11 +362,18 @@ fn enlarge_box(rect: &mut Rect, corners: &mut [Point], (x, y): (f64, f64)) {
 }
 
 fn decode_encoded(bytes: &[u8]) -> Result<image::RgbImage, OcrError> {
+    decode_within(bytes, MAX_DECODED_BYTES)
+}
+
+fn decode_within(bytes: &[u8], max_bytes: u64) -> Result<image::RgbImage, OcrError> {
     let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| invalid_image())?
         .into_decoder()
         .map_err(|_| invalid_image())?;
+    if decoder.total_bytes() > max_bytes {
+        return Err(invalid_image());
+    }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut decoded = DynamicImage::from_decoder(decoder).map_err(|_| invalid_image())?;
     decoded.apply_orientation(orientation);
@@ -496,7 +505,7 @@ mod tests {
 
     use super::{
         ENGINE, LANGUAGES, NativeBackend, OcrsBackend, build_recognized_text, decode_encoded,
-        in_input_pixels, lock, map_rect, use_ocrs_models,
+        decode_within, in_input_pixels, lock, map_rect, use_ocrs_models,
     };
     use crate::backend::{Backend, RecognitionDone};
     use crate::error::ErrorKind;
@@ -685,6 +694,15 @@ mod tests {
     fn decode_encoded_rejects_garbage_as_invalid_image() {
         let error = decode_encoded(&[1, 2, 3, 4]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidImage);
+    }
+
+    #[test]
+    fn a_picture_that_decodes_past_the_memory_budget_is_refused() {
+        assert_eq!(
+            decode_within(TINY_PNG, 5).unwrap_err().kind(),
+            ErrorKind::InvalidImage
+        );
+        assert!(decode_within(TINY_PNG, 6).is_ok());
     }
 
     #[test]
