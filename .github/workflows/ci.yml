@@ -130,7 +130,7 @@ jobs:
         run: |
           scripts/e2e-app.sh "$RUNNER_TEMP/e2e"
           cd "$RUNNER_TEMP/e2e"
-          nsh test tests
+          nsh test
 
   android:
     name: android emulator (API ${{ matrix.api }})
@@ -239,7 +239,7 @@ jobs:
         run: |
           scripts/e2e-app.sh "$RUNNER_TEMP/e2e"
           cd "$RUNNER_TEMP/e2e"
-          nsh test tests --target web
+          nsh test --target web
 
   cross-check:
     name: check (${{ matrix.target }})
