@@ -137,7 +137,7 @@ mod tests {
     fn answer_of(limit: Duration, work: impl FnOnce(&Stop) -> Answer + Send + 'static) -> Answer {
         let (sender, answer) = channel();
         let done = Box::new(move |result| sender.send(result).unwrap());
-        run_within(limit, work, done).unwrap();
+        let _canceller = run_within(limit, work, done).unwrap();
         answer.recv_timeout(PATIENCE).expect("done was called")
     }
 
