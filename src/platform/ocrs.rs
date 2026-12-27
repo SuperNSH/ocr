@@ -599,6 +599,28 @@ mod tests {
         assert!(!fired.load(Ordering::SeqCst));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn loading_models_again_replaces_the_engine_in_use() {
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/demo/assets");
+        let read = |file: &str| {
+            std::fs::read(format!("{directory}/{file}"))
+                .expect("run examples/demo/fetch-models.sh first")
+        };
+        let load = || {
+            use_ocrs_models(read("text-detection.onnx"), read("text-recognition.onnx")).unwrap();
+        };
+        let backend = NativeBackend::new();
+        load();
+        let first = backend.engine().unwrap();
+        load();
+        let second = backend.engine().unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "the old models stayed in use"
+        );
+    }
+
     #[test]
     fn supported_languages_answer_english_without_models() {
         let backend = NativeBackend::new();

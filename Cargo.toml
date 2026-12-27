@@ -14,6 +14,10 @@ include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/ts
 exclude = ["examples"]
 resolver = "3"
 
+[profile.dev.package."*"]
+# why: rten runs the ocrs models too slowly to test without optimisation.
+opt-level = 2
+
 [lib]
 name = "nsh_ocr"
 path = "src/lib.rs"
@@ -45,6 +49,7 @@ rten = { version = "0.28", default-features = false, features = ["rten_format", 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 nsh-engine = { version = "0.11.1", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "test-util"] }
 
