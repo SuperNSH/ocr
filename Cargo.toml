@@ -8,7 +8,15 @@ repository = "https://github.com/SuperNSH/ocr"
 authors = ["hmziqrs"]
 readme = "README.md"
 keywords = ["nshm", "nsh", "ocr", "text-recognition", "image"]
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**"]
+include = [
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/nsh.json",
+    "/src/**",
+    "/tests/fixtures/hello-ocr-exif6.jpg",
+    "/tsx/**",
+]
 
 [workspace]
 exclude = ["examples"]
