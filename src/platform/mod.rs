@@ -2,8 +2,16 @@
 mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
-#[cfg(any(target_os = "linux", target_arch = "wasm32"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_arch = "wasm32"))]
 pub(crate) mod ocrs;
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "windows",
+    target_os = "linux",
+    target_arch = "wasm32"
+))]
+mod stop;
 #[cfg(not(any(
     target_vendor = "apple",
     target_os = "android",
@@ -18,6 +26,27 @@ mod windows;
 use std::sync::Arc;
 
 use crate::backend::Backend;
+
+#[cfg(target_os = "android")]
+pub(crate) use android::read_content;
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "windows",
+    target_os = "linux",
+    target_arch = "wasm32"
+))]
+pub(crate) use stop::Stop;
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "windows",
+    target_os = "linux"
+))]
+pub(crate) use stop::run_bounded;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const ENGINE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub(crate) fn default_backend() -> Arc<dyn Backend> {
     #[cfg(any(target_os = "linux", target_arch = "wasm32"))]

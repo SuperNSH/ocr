@@ -1,23 +1,33 @@
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::{
+    io::Cursor,
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+};
 
+use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use ocrs::{
     ImageSource, OcrEngine, OcrEngineParams, TextChar, TextItem, TextLine as OcrsTextLine, TextWord,
 };
+use rten_imageproc::RotatedRect;
 
-use crate::backend::{Backend, BackendFuture, RecognitionDone};
+use crate::backend::{Backend, BackendFuture, CancelCall, RecognitionDone};
 use crate::error::{ErrorKind, OcrError};
+use crate::geometry::{Baseline, Span, rect_corners, union};
 use crate::input::ImageInput;
-use crate::options::{RecognitionOptions, Script};
-use crate::text::{Point, RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol};
+use crate::language::ocrs_reads;
+use crate::options::RecognitionOptions;
+use crate::platform::Stop;
+use crate::text::{RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol};
 
 static LANGUAGES: LazyLock<Vec<String>> = LazyLock::new(|| vec!["en".to_string()]);
 
-static MODEL_BYTES: Mutex<Option<ModelBytes>> = Mutex::new(None);
+static ENGINE: Mutex<Option<Arc<OcrEngine>>> = Mutex::new(None);
 
-struct ModelBytes {
-    detection: Vec<u8>,
-    recognition: Vec<u8>,
-}
+#[cfg(not(target_arch = "wasm32"))]
+const LINES_PER_STEP: usize = 16;
+
+// why: the browser cannot paint or deliver events while a step runs on its main thread.
+#[cfg(target_arch = "wasm32")]
+const LINES_PER_STEP: usize = 4;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -41,21 +51,22 @@ impl From<ocrs::OcrError> for OcrError {
     }
 }
 
-fn parse_model(bytes: &[u8]) -> Result<rten::Model, OcrError> {
-    rten::Model::load(bytes.to_vec()).map_err(|_| model_not_loaded())
+fn parse_model(bytes: Vec<u8>) -> Result<rten::Model, OcrError> {
+    rten::Model::load(bytes).map_err(|_| model_not_loaded())
 }
 
-fn build_engine(detection: &[u8], recognition: &[u8]) -> Result<OcrEngine, OcrError> {
+fn build_engine(detection: Vec<u8>, recognition: Vec<u8>) -> Result<Arc<OcrEngine>, OcrError> {
     OcrEngine::new(OcrEngineParams {
         detection_model: Some(parse_model(detection)?),
         recognition_model: Some(parse_model(recognition)?),
         ..OcrEngineParams::default()
     })
+    .map(Arc::new)
     .map_err(|_| model_not_loaded())
 }
 
-fn refuse_non_latin(options: &RecognitionOptions) -> Result<(), OcrError> {
-    if options.script != Script::Latin {
+fn refuse_unreadable(options: &RecognitionOptions) -> Result<(), OcrError> {
+    if !ocrs_reads(options) {
         return Err(OcrError::new(ErrorKind::UnsupportedLanguage));
     }
     Ok(())
@@ -73,9 +84,8 @@ impl std::fmt::Debug for OcrsBackend {
 
 impl OcrsBackend {
     pub fn from_model_bytes(detection: Vec<u8>, recognition: Vec<u8>) -> Result<Self, OcrError> {
-        let engine = build_engine(&detection, &recognition)?;
         Ok(Self {
-            engine: Arc::new(engine),
+            engine: build_engine(detection, recognition)?,
         })
     }
 }
@@ -91,50 +101,39 @@ impl Backend for OcrsBackend {
         options: &RecognitionOptions,
         done: RecognitionDone,
     ) -> Result<(), OcrError> {
-        refuse_non_latin(options)?;
-        deliver(Arc::clone(&self.engine), image.clone(), done);
-        Ok(())
+        self.start_cancellable(image, options, done).map(drop)
+    }
+
+    fn start_cancellable(
+        &self,
+        image: &ImageInput,
+        options: &RecognitionOptions,
+        done: RecognitionDone,
+    ) -> Result<Option<CancelCall>, OcrError> {
+        refuse_unreadable(options)?;
+        deliver(Arc::clone(&self.engine), image.clone(), options, done).map(Some)
     }
 
     fn cancel_recognition(&self) {}
 }
 
 pub fn use_ocrs_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), OcrError> {
-    build_engine(&detection, &recognition)?;
-    *lock(&MODEL_BYTES) = Some(ModelBytes {
-        detection,
-        recognition,
-    });
+    let engine = build_engine(detection, recognition)?;
+    *lock(&ENGINE) = Some(engine);
     Ok(())
 }
 
 #[derive(Default)]
-pub(crate) struct NativeBackend {
-    engine: Mutex<Option<Arc<OcrEngine>>>,
-}
+pub(crate) struct NativeBackend;
 
 impl NativeBackend {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self
     }
 
+    #[allow(clippy::unused_self)]
     fn engine(&self) -> Result<Arc<OcrEngine>, OcrError> {
-        if let Some(engine) = lock(&self.engine).as_ref() {
-            return Ok(Arc::clone(engine));
-        }
-        let bytes = lock(&MODEL_BYTES)
-            .as_ref()
-            .map(|stored| (stored.detection.clone(), stored.recognition.clone()));
-        let Some((detection, recognition)) = bytes else {
-            return Err(model_not_loaded());
-        };
-        let built = Arc::new(build_engine(&detection, &recognition)?);
-        let mut cached = lock(&self.engine);
-        if let Some(existing) = cached.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
-        *cached = Some(Arc::clone(&built));
-        Ok(built)
+        lock(&ENGINE).clone().ok_or_else(model_not_loaded)
     }
 }
 
@@ -149,63 +148,132 @@ impl Backend for NativeBackend {
         options: &RecognitionOptions,
         done: RecognitionDone,
     ) -> Result<(), OcrError> {
-        refuse_non_latin(options)?;
-        let engine = self.engine()?;
-        deliver(engine, image.clone(), done);
-        Ok(())
+        self.start_cancellable(image, options, done).map(drop)
+    }
+
+    fn start_cancellable(
+        &self,
+        image: &ImageInput,
+        options: &RecognitionOptions,
+        done: RecognitionDone,
+    ) -> Result<Option<CancelCall>, OcrError> {
+        refuse_unreadable(options)?;
+        deliver(self.engine()?, image.clone(), options, done).map(Some)
     }
 
     fn cancel_recognition(&self) {}
 }
 
-fn answer(engine: &OcrEngine, image: &ImageInput, done: RecognitionDone) {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_recognition(engine, image)
-    }));
-    done(match outcome {
-        Ok(result) => result,
-        Err(_panic) => Err(engine_failure()),
-    });
-}
-
-#[cfg(target_arch = "wasm32")]
-fn deliver(engine: Arc<OcrEngine>, image: ImageInput, done: RecognitionDone) {
-    answer(&engine, &image, done);
+#[cfg(not(target_arch = "wasm32"))]
+fn deliver(
+    engine: Arc<OcrEngine>,
+    image: ImageInput,
+    _options: &RecognitionOptions,
+    done: RecognitionDone,
+) -> Result<CancelCall, OcrError> {
+    crate::platform::run_bounded(
+        move |stop| complete(run_recognition(&engine, &image, stop, None)),
+        done,
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn deliver(engine: Arc<OcrEngine>, image: ImageInput, done: RecognitionDone) {
-    let job = Arc::new(Mutex::new(Some((engine, image, done))));
-    let worker = {
-        let job = Arc::clone(&job);
-        move || {
-            if let Some((engine, image, done)) = lock(&job).take() {
-                answer(&engine, &image, done);
-            }
+fn complete<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
         }
-    };
-    if std::thread::Builder::new()
-        .name("nsh-ocr-recognition".to_string())
-        .spawn(worker)
-        .is_err()
-        && let Some((engine, image, done)) = lock(&job).take()
-    {
-        answer(&engine, &image, done);
     }
 }
 
-fn run_recognition(engine: &OcrEngine, image: &ImageInput) -> Result<RecognizedText, OcrError> {
+#[cfg(target_arch = "wasm32")]
+fn deliver(
+    engine: Arc<OcrEngine>,
+    image: ImageInput,
+    options: &RecognitionOptions,
+    done: RecognitionDone,
+) -> Result<CancelCall, OcrError> {
+    let stop = Stop::default();
+    let canceller = stop.canceller();
+    let deadline = options.timeout_ms.map(|limit| now_ms() + limit as f64);
+    wasm_bindgen_futures::spawn_local(async move {
+        done(run_recognition(&engine, &image, &stop, deadline).await);
+    });
+    Ok(canceller)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn pause() {}
+
+#[cfg(target_arch = "wasm32")]
+async fn pause() {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let global = js_sys::global();
+        let scheduled = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
+            .and_then(|timer| timer.dyn_into::<js_sys::Function>())
+            .and_then(|timer| timer.call2(&global, &resolve, &JsValue::from_f64(0.0)));
+        if scheduled.is_err() {
+            let _ = resolve.call0(&JsValue::UNDEFINED);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64() * 1000.0)
+}
+
+async fn checkpoint(stop: &Stop, deadline: Option<f64>) -> Result<(), OcrError> {
+    pause().await;
+    if stop.is_stopped() {
+        return Err(OcrError::new(ErrorKind::Cancelled));
+    }
+    if deadline.is_some_and(|deadline| now_ms() >= deadline) {
+        return Err(OcrError::new(ErrorKind::Timeout));
+    }
+    Ok(())
+}
+
+async fn run_recognition(
+    engine: &OcrEngine,
+    image: &ImageInput,
+    stop: &Stop,
+    deadline: Option<f64>,
+) -> Result<RecognizedText, OcrError> {
+    checkpoint(stop, deadline).await?;
     let input = prepare_input(engine, image)?;
+    checkpoint(stop, deadline).await?;
     let words = engine.detect_words(&input)?;
+    checkpoint(stop, deadline).await?;
     let line_rects = engine.find_text_lines(&input, &words);
-    let lines = engine.recognize_text(&input, &line_rects)?;
-    let mapped: Vec<TextLine> = lines.iter().flatten().map(map_ocrs_line).collect();
-    let text = mapped
+    let mut lines = Vec::with_capacity(line_rects.len());
+    for step in line_rects.chunks(LINES_PER_STEP) {
+        checkpoint(stop, deadline).await?;
+        let recognized = engine.recognize_text(&input, step)?;
+        lines.extend(
+            step.iter()
+                .zip(recognized)
+                .filter_map(|(words, line)| Some(map_line(words, &line?))),
+        );
+    }
+    let text = lines
         .iter()
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    Ok(build_recognized_text(mapped, text))
+    Ok(build_recognized_text(lines, text))
 }
 
 fn prepare_input(engine: &OcrEngine, image: &ImageInput) -> Result<ocrs::OcrInput, OcrError> {
@@ -229,26 +297,54 @@ fn prepare_input(engine: &OcrEngine, image: &ImageInput) -> Result<ocrs::OcrInpu
 }
 
 fn decode_encoded(bytes: &[u8]) -> Result<image::RgbImage, OcrError> {
-    image::load_from_memory(bytes)
-        .map(|decoded| decoded.into_rgb8())
-        .map_err(|_| invalid_image())
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| invalid_image())?
+        .into_decoder()
+        .map_err(|_| invalid_image())?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(decoder).map_err(|_| invalid_image())?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded.into_rgb8())
 }
 
-fn map_ocrs_line(line: &OcrsTextLine) -> TextLine {
-    let elements: Vec<TextElement> = line.words().map(|word| map_word(&word)).collect();
-    let bounding_box = union_all(elements.iter().map(|element| &element.bounding_box))
-        .unwrap_or_else(|| {
+fn baseline_of(words: &[RotatedRect]) -> Baseline {
+    let (x, y) = words.iter().fold((0.0, 0.0), |(x, y), word| {
+        let up = word.up_axis();
+        let (across_x, across_y) = (-up.y, up.x);
+        let (dx, dy, length) = if across_x.abs() >= up.x.abs() {
+            (across_x, across_y, word.width())
+        } else {
+            (up.x, up.y, word.height())
+        };
+        let weight = if dx < 0.0 { -length } else { length };
+        (x + dx * weight, y + dy * weight)
+    });
+    Baseline::towards(x, y)
+}
+
+fn map_line(words: &[RotatedRect], line: &OcrsTextLine) -> TextLine {
+    let baseline = baseline_of(words);
+    let corners: Vec<(f32, f32)> = words
+        .iter()
+        .flat_map(|word| word.corners())
+        .map(|point| (point.x, point.y))
+        .collect();
+    let along = Span::of(corners.iter().map(|&(x, y)| baseline.along(x, y)));
+    let across = Span::of(corners.iter().map(|&(x, y)| baseline.across(x, y)));
+    let elements: Vec<TextElement> = line
+        .words()
+        .map(|word| map_word(&word, baseline, across))
+        .collect();
+    let bounding_box =
+        union(elements.iter().map(|element| &element.bounding_box)).unwrap_or_else(|| {
             let chars = line.bounding_rect();
             map_rect(chars.top(), chars.left(), chars.bottom(), chars.right())
         });
-    let corner_points = elements
-        .iter()
-        .flat_map(|element| element.corner_points.iter())
-        .map(|point| Point {
-            x: point.x,
-            y: point.y,
-        })
-        .collect();
+    let corner_points = match (along, across) {
+        (Some(along), Some(across)) => baseline.quad(along, across),
+        _ => rect_corners(&bounding_box),
+    };
     TextLine {
         text: line.to_string(),
         elements,
@@ -256,49 +352,48 @@ fn map_ocrs_line(line: &OcrsTextLine) -> TextLine {
         languages: LANGUAGES.clone(),
         corner_points,
         confidence: None,
-        angle: None,
+        angle: Some(baseline.angle()),
     }
 }
 
-fn map_word(word: &TextWord<'_>) -> TextElement {
+fn map_word(word: &TextWord<'_>, baseline: Baseline, across: Option<Span>) -> TextElement {
     let rect = word.bounding_rect();
+    let bounding_box = map_rect(rect.top(), rect.left(), rect.bottom(), rect.right());
+    let along = Span::of(word.chars().iter().flat_map(|character| {
+        let rect = character.rect;
+        let x = (rect.left() + rect.right()) as f32 / 2.0;
+        let y = (rect.top() + rect.bottom()) as f32 / 2.0;
+        let half = (rect.right() - rect.left()) as f32 / 2.0;
+        let center = baseline.along(x, y);
+        [center - half, center + half]
+    }));
+    let corner_points = match (along, across) {
+        (Some(along), Some(across)) => baseline.quad(along, across),
+        _ => rect_corners(&bounding_box),
+    };
     TextElement {
         text: word.to_string(),
         symbols: word.chars().iter().map(map_char).collect(),
-        bounding_box: map_rect(rect.top(), rect.left(), rect.bottom(), rect.right()),
+        bounding_box,
         languages: LANGUAGES.clone(),
-        corner_points: rect
-            .corners()
-            .into_iter()
-            .map(|point| Point {
-                x: point.x,
-                y: point.y,
-            })
-            .collect(),
+        corner_points,
         confidence: None,
-        angle: None,
+        angle: Some(baseline.angle()),
     }
 }
 
 fn map_char(character: &TextChar) -> TextSymbol {
+    let bounding_box = map_rect(
+        character.rect.top(),
+        character.rect.left(),
+        character.rect.bottom(),
+        character.rect.right(),
+    );
     TextSymbol {
         text: character.char.to_string(),
-        bounding_box: map_rect(
-            character.rect.top(),
-            character.rect.left(),
-            character.rect.bottom(),
-            character.rect.right(),
-        ),
+        bounding_box,
         languages: LANGUAGES.clone(),
-        corner_points: character
-            .rect
-            .corners()
-            .into_iter()
-            .map(|point| Point {
-                x: point.x,
-                y: point.y,
-            })
-            .collect(),
+        corner_points: rect_corners(&bounding_box),
         confidence: None,
         angle: None,
     }
@@ -313,41 +408,13 @@ fn map_rect(top: i32, left: i32, bottom: i32, right: i32) -> Rect {
     }
 }
 
-fn union_rect(a: &Rect, b: &Rect) -> Rect {
-    Rect {
-        left: a.left.min(b.left),
-        top: a.top.min(b.top),
-        right: a.right.max(b.right),
-        bottom: a.bottom.max(b.bottom),
-    }
-}
-
-fn union_all<'a>(rects: impl Iterator<Item = &'a Rect>) -> Option<Rect> {
-    let mut union: Option<Rect> = None;
-    for rect in rects {
-        union = Some(match union {
-            Some(current) => union_rect(&current, rect),
-            None => union_rect(rect, rect),
-        });
-    }
-    union
-}
-
 fn build_recognized_text(lines: Vec<TextLine>, text: String) -> RecognizedText {
-    let Some(bounding_box) = union_all(lines.iter().map(|line| &line.bounding_box)) else {
+    let Some(bounding_box) = union(lines.iter().map(|line| &line.bounding_box)) else {
         return RecognizedText {
             text,
             blocks: Vec::new(),
         };
     };
-    let corner_points = lines
-        .iter()
-        .flat_map(|line| line.corner_points.iter())
-        .map(|point| Point {
-            x: point.x,
-            y: point.y,
-        })
-        .collect();
     RecognizedText {
         text: text.clone(),
         blocks: vec![TextBlock {
@@ -355,25 +422,28 @@ fn build_recognized_text(lines: Vec<TextLine>, text: String) -> RecognizedText {
             lines,
             bounding_box,
             languages: LANGUAGES.clone(),
-            corner_points,
+            corner_points: rect_corners(&bounding_box),
         }],
     }
 }
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::{
-        LANGUAGES, NativeBackend, OcrsBackend, build_recognized_text, decode_encoded, map_rect,
-        union_all, use_ocrs_models,
+        ENGINE, LANGUAGES, NativeBackend, OcrsBackend, build_recognized_text, decode_encoded, lock,
+        map_rect, use_ocrs_models,
     };
     use crate::backend::{Backend, RecognitionDone};
     use crate::error::ErrorKind;
     use crate::input::ImageInput;
     use crate::options::{RecognitionOptions, Script};
     use crate::text::{Point, Rect, TextElement, TextLine};
+
+    static SHARED_ENGINE: Mutex<()> = Mutex::new(());
+
+    const ROTATED: &[u8] = include_bytes!("../../tests/fixtures/hello-ocr-exif6.jpg");
 
     const TINY_PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 2,
@@ -393,7 +463,7 @@ mod tests {
     fn options(script: Script) -> RecognitionOptions {
         RecognitionOptions {
             script,
-            timeout_ms: None,
+            ..RecognitionOptions::default()
         }
     }
 
@@ -460,35 +530,6 @@ mod tests {
     }
 
     #[test]
-    fn union_all_spans_every_rect() {
-        let rects = [
-            Rect {
-                left: 0,
-                top: 0,
-                right: 10,
-                bottom: 8,
-            },
-            Rect {
-                left: 5,
-                top: 4,
-                right: 20,
-                bottom: 12,
-            },
-        ];
-        let union = union_all(rects.iter()).unwrap();
-        assert_eq!(
-            union,
-            Rect {
-                left: 0,
-                top: 0,
-                right: 20,
-                bottom: 12
-            }
-        );
-        assert!(union_all(std::iter::empty()).is_none());
-    }
-
-    #[test]
     fn build_recognized_text_groups_lines_under_one_block() {
         let first = line(
             "hello world",
@@ -534,7 +575,7 @@ mod tests {
             }
         );
         assert_eq!(block.languages, vec!["en".to_string()]);
-        assert_eq!(block.corner_points.len(), 8);
+        assert_eq!(block.corner_points.len(), 4);
         let first_line = &block.lines[0];
         assert_eq!(first_line.elements.len(), 1);
         assert_eq!(first_line.elements[0].text, "hello");
@@ -562,6 +603,14 @@ mod tests {
     }
 
     #[test]
+    fn decode_encoded_turns_a_photo_the_way_its_exif_orientation_says() {
+        let stored = image::load_from_memory(ROTATED).unwrap();
+        let shown = decode_encoded(ROTATED).unwrap();
+        assert!(stored.width() < stored.height());
+        assert_eq!(shown.dimensions(), (900, 260));
+    }
+
+    #[test]
     fn garbage_model_bytes_fail_with_model_not_loaded() {
         let error = OcrsBackend::from_model_bytes(b"junk".to_vec(), b"junk".to_vec()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ModelNotLoaded);
@@ -569,6 +618,8 @@ mod tests {
 
     #[test]
     fn use_ocrs_models_rejects_garbage_and_stores_nothing() {
+        let _engine = lock(&SHARED_ENGINE);
+        *lock(&ENGINE) = None;
         let error = use_ocrs_models(b"junk".to_vec(), b"junk".to_vec()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ModelNotLoaded);
         let (done, fired) = tracking_done();
@@ -591,6 +642,8 @@ mod tests {
 
     #[test]
     fn native_backend_without_models_reports_model_not_loaded() {
+        let _engine = lock(&SHARED_ENGINE);
+        *lock(&ENGINE) = None;
         let (done, fired) = tracking_done();
         let error = NativeBackend::new()
             .start_recognition(&rgba(), &options(Script::Latin), done)
@@ -602,6 +655,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn loading_models_again_replaces_the_engine_in_use() {
+        let _engine = lock(&SHARED_ENGINE);
         let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/demo/assets");
         let read = |file: &str| {
             std::fs::read(format!("{directory}/{file}"))
@@ -619,6 +673,18 @@ mod tests {
             !Arc::ptr_eq(&first, &second),
             "the old models stayed in use"
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_step_past_the_deadline_times_out() {
+        let stop = crate::platform::Stop::default();
+        let step = |deadline| super::complete(super::checkpoint(&stop, deadline));
+        assert_eq!(step(None), Ok(()));
+        assert_eq!(step(Some(f64::MAX)), Ok(()));
+        assert_eq!(step(Some(0.0)).unwrap_err().kind(), ErrorKind::Timeout);
+        stop.stop();
+        assert_eq!(step(Some(0.0)).unwrap_err().kind(), ErrorKind::Cancelled);
     }
 
     #[test]

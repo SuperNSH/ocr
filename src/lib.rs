@@ -1,7 +1,9 @@
 mod backend;
 mod error;
 mod fake;
+mod geometry;
 mod input;
+mod language;
 mod native;
 mod options;
 mod platform;
@@ -10,7 +12,7 @@ mod text;
 
 use nsh_core::prelude::*;
 
-pub use backend::{Backend, BackendFuture, RecognitionDone};
+pub use backend::{Backend, BackendFuture, CancelCall, RecognitionDone};
 pub use error::{ErrorKind, OcrError};
 pub use fake::FakeBackend;
 pub use input::ImageInput;
@@ -27,5 +29,5 @@ fn native(registry: &mut Registry) {
     registry.class::<NativeTextRecognizer>();
 }
 
-#[cfg(any(target_os = "linux", target_arch = "wasm32"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_arch = "wasm32"))]
 pub use platform::ocrs::{OcrsBackend, use_ocrs_models};

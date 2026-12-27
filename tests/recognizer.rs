@@ -1,7 +1,132 @@
 mod common;
 
+use std::{
+    future::ready,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use common::{expect_error, image, run, sample_text, settle, spawn_process};
-use nsh_ocr::{FakeBackend, RecognitionOptions, TextRecognizer};
+use nsh_ocr::{
+    Backend, BackendFuture, CancelCall, FakeBackend, ImageInput, OcrError, RecognitionDone,
+    RecognitionOptions, TextRecognizer,
+};
+
+#[derive(Clone, Default)]
+struct PerCallBackend {
+    waiting: Arc<Mutex<Vec<Option<RecognitionDone>>>>,
+    cancelled: Arc<Mutex<Vec<usize>>>,
+    cancelled_all: Arc<AtomicUsize>,
+}
+
+impl PerCallBackend {
+    fn started(&self) -> usize {
+        self.waiting.lock().unwrap().len()
+    }
+
+    fn finish(&self, call: usize, label: &str) {
+        let done = self.waiting.lock().unwrap()[call].take();
+        if let Some(done) = done {
+            done(Ok(sample_text(label)));
+        }
+    }
+
+    fn cancelled(&self) -> Vec<usize> {
+        self.cancelled.lock().unwrap().clone()
+    }
+}
+
+impl Backend for PerCallBackend {
+    fn supported_languages(&self) -> BackendFuture<'_, Result<Vec<String>, OcrError>> {
+        Box::pin(ready(Ok(Vec::new())))
+    }
+
+    fn start_recognition(
+        &self,
+        image: &ImageInput,
+        options: &RecognitionOptions,
+        done: RecognitionDone,
+    ) -> Result<(), OcrError> {
+        self.start_cancellable(image, options, done).map(drop)
+    }
+
+    fn start_cancellable(
+        &self,
+        _image: &ImageInput,
+        _options: &RecognitionOptions,
+        done: RecognitionDone,
+    ) -> Result<Option<CancelCall>, OcrError> {
+        let mut waiting = self.waiting.lock().unwrap();
+        let call = waiting.len();
+        waiting.push(Some(done));
+        let cancelled = Arc::clone(&self.cancelled);
+        Ok(Some(Box::new(move || cancelled.lock().unwrap().push(call))))
+    }
+
+    fn cancel_recognition(&self) {
+        self.cancelled_all.fetch_add(1, Ordering::SeqCst);
+        self.waiting.lock().unwrap().iter_mut().for_each(|done| {
+            done.take();
+        });
+    }
+}
+
+#[test]
+fn dropping_one_call_leaves_the_other_calls_running() {
+    let backend = PerCallBackend::default();
+    let recognizer = TextRecognizer::with_backend(backend.clone());
+    run(async {
+        let first = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
+        settle(|| backend.started() == 1).await;
+        let second = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
+        settle(|| backend.started() == 2).await;
+        first.abort();
+        let _ = first.await;
+        assert_eq!(backend.cancelled(), [0]);
+        backend.finish(1, "second");
+        assert_eq!(second.await.unwrap().unwrap().text, "second");
+        assert_eq!(backend.cancelled_all.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn a_timeout_stops_only_the_call_that_timed_out() {
+    let backend = PerCallBackend::default();
+    let recognizer = TextRecognizer::with_backend(backend.clone());
+    run(async {
+        let patient = spawn_process(&recognizer, &image(), &RecognitionOptions::default());
+        settle(|| backend.started() == 1).await;
+        let hasty = spawn_process(&recognizer, &image(), &options_with_timeout(50));
+        assert_eq!(expect_error(hasty.await.unwrap()).code(), "ERR_OCR_TIMEOUT");
+        assert_eq!(backend.cancelled(), [1]);
+        backend.finish(0, "patient");
+        assert_eq!(patient.await.unwrap().unwrap().text, "patient");
+        assert_eq!(backend.cancelled_all.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn closing_one_recognizer_leaves_its_neighbour_on_the_same_backend() {
+    let backend = PerCallBackend::default();
+    let closed = TextRecognizer::with_backend(backend.clone());
+    let open = TextRecognizer::with_backend(backend.clone());
+    run(async {
+        let theirs = spawn_process(&open, &image(), &RecognitionOptions::default());
+        settle(|| backend.started() == 1).await;
+        let mine = spawn_process(&closed, &image(), &RecognitionOptions::default());
+        settle(|| backend.started() == 2).await;
+        closed.close().await;
+        assert_eq!(
+            expect_error(mine.await.unwrap()).code(),
+            "ERR_OCR_CANCELLED"
+        );
+        assert_eq!(backend.cancelled(), [1]);
+        backend.finish(0, "theirs");
+        assert_eq!(theirs.await.unwrap().unwrap().text, "theirs");
+    });
+}
 
 #[test]
 fn a_call_resolves_once_with_the_recognized_text() {
