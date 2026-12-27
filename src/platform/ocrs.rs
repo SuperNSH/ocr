@@ -22,7 +22,7 @@ use crate::platform::Stop;
 use crate::text::{Point, RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol};
 
 // why: ocrs pads word boxes by 3 px and drops regions under 100 px² of its input, so huge pictures lose letter edges.
-const LONGEST_SIDE: u32 = 1600;
+const LONGEST_SIDE: u32 = 2400;
 
 static LANGUAGES: LazyLock<Vec<String>> = LazyLock::new(|| vec!["en".to_string()]);
 
