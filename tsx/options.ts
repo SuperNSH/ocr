@@ -10,5 +10,6 @@ export const SCRIPT_LANGUAGES: Record<Script, string> = {
 
 export interface RecognitionOptions {
   script?: Script;
+  languages?: string[];
   timeoutMs?: number;
 }

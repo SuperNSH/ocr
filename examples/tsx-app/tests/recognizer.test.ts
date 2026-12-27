@@ -177,3 +177,38 @@ test("close resolves in-flight calls as cancelled", async () => {
   expect(backend.cancels()).toBeGreaterThanOrEqual(1);
   await expect(recognizer.processImage(image())).rejects.toMatchObject({ code: "ERR_OCR_CLOSED" });
 });
+
+test("named languages reach the backend and a blank one is refused", async () => {
+  const backend = memoryBackend();
+  const recognizer = new TextRecognizer({ backend });
+  await expect(recognizer.processImage(image(), { languages: ["fr-FR", " "] })).rejects.toMatchObject({
+    code: "ERR_OCR_INVALID_ARGUMENT",
+  });
+  expect(backend.started()).toBe(0);
+  const call = recognizer.processImage(image(), { languages: ["fr-FR", "ru"] });
+  await settle(() => backend.pending());
+  expect(backend.lastOptions()?.languages).toEqual(["fr-FR", "ru"]);
+  expect(backend.finishRecognition(text("bonjour"))).toBe(true);
+  expect((await call).text).toBe("bonjour");
+});
+
+test("a fractional timeout is rounded up to whole milliseconds", async () => {
+  const backend = memoryBackend();
+  const recognizer = new TextRecognizer({ backend });
+  const call = recognizer.processImage(image(), { timeoutMs: 60000.5 });
+  await settle(() => backend.pending());
+  expect(backend.lastOptions()?.timeoutMs).toBe(60001);
+  expect(backend.finishRecognition(text("done"))).toBe(true);
+  expect((await call).text).toBe("done");
+});
+
+test("an endless timeout is refused as an invalid argument", async () => {
+  const backend = memoryBackend();
+  const recognizer = new TextRecognizer({ backend });
+  for (const timeoutMs of [Infinity, NaN, -1]) {
+    await expect(recognizer.processImage(image(), { timeoutMs })).rejects.toMatchObject({
+      code: "ERR_OCR_INVALID_ARGUMENT",
+    });
+  }
+  expect(backend.started()).toBe(0);
+});

@@ -3,6 +3,7 @@ import {
   MESSAGES,
   OcrError,
   TextRecognizer,
+  asOcrError,
   memoryBackend,
   useOcrsModels,
   type ImageInput,
@@ -150,4 +151,11 @@ test("useOcrsModels rejects junk bytes with the host's honest code", async () =>
   expect(["ERR_OCR_MODEL_NOT_LOADED", "ERR_OCR_NOT_AVAILABLE"]).toContain(
     failure instanceof OcrError ? failure.code : "not an OcrError",
   );
+});
+
+test("the platform's own status survives the trip from native code", () => {
+  const failure = asOcrError({ code: "ERR_OCR_BACKEND", message: "boom", status: -7 });
+  expect(failure.code).toBe("ERR_OCR_BACKEND");
+  expect(failure.status).toBe(-7);
+  expect(asOcrError({ code: "ERR_OCR_TIMEOUT" }).status).toBeUndefined();
 });

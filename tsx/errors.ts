@@ -27,22 +27,25 @@ const KNOWN = new Set<string>(Object.keys(MESSAGES));
 
 export class OcrError extends Error {
   readonly code: OcrErrorCode;
+  readonly status: number | undefined;
 
-  constructor(code: OcrErrorCode) {
+  constructor(code: OcrErrorCode, status?: number) {
     super(MESSAGES[code]);
     this.name = "OcrError";
     this.code = code;
+    this.status = status;
   }
 }
 
-export function ocrError(code: OcrErrorCode): OcrError {
-  return new OcrError(code);
+export function ocrError(code: OcrErrorCode, status?: number): OcrError {
+  return new OcrError(code, status);
 }
 
 export function asOcrError(error: unknown): OcrError {
   if (error instanceof OcrError) return error;
-  const raw = (error ?? {}) as { code?: unknown; message?: unknown };
+  const raw = (error ?? {}) as { code?: unknown; message?: unknown; status?: unknown };
   const code = typeof raw.code === "string" ? raw.code : "";
+  const status = typeof raw.status === "number" ? raw.status : undefined;
   const message = typeof raw.message === "string" ? raw.message : "";
   if (code === "ERR_NSH_HOST_ERROR") {
     const named = /^(ERR_OCR_[A-Z_]+): /.exec(message)?.[1];
@@ -50,5 +53,5 @@ export function asOcrError(error: unknown): OcrError {
       ? ocrError(named as OcrErrorCode)
       : ocrError("ERR_OCR_BACKEND");
   }
-  return KNOWN.has(code) ? ocrError(code as OcrErrorCode) : ocrError("ERR_OCR_BACKEND");
+  return ocrError(KNOWN.has(code) ? (code as OcrErrorCode) : "ERR_OCR_BACKEND", status);
 }
