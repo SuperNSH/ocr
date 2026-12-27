@@ -30,6 +30,25 @@ pub(crate) fn union<'a>(rects: impl IntoIterator<Item = &'a Rect>) -> Option<Rec
     })
 }
 
+#[cfg(any(
+    test,
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_arch = "wasm32"
+))]
+pub(crate) fn fitted(width: u32, height: u32, limit: u32) -> Option<(u32, u32)> {
+    let longest = width.max(height);
+    if longest <= limit {
+        return None;
+    }
+    let shrink = |side: u32| {
+        let scaled = u64::from(side) * u64::from(limit) / u64::from(longest);
+        (scaled as u32).max(1)
+    };
+    Some((shrink(width), shrink(height)))
+}
+
 #[cfg(any(test, target_vendor = "apple", target_os = "windows"))]
 pub(crate) fn bounding(points: &[Point]) -> Rect {
     let spots: Vec<Rect> = points
@@ -177,6 +196,13 @@ impl Baseline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_picture_is_fitted_inside_the_engine_limit() {
+        assert_eq!(fitted(2_600, 100, 2_600), None);
+        assert_eq!(fitted(10_800, 3_120, 2_600), Some((2_600, 751)));
+        assert_eq!(fitted(1, 9_000, 2_600), Some((1, 2_600)));
+    }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
         Rect {

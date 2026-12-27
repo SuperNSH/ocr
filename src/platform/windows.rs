@@ -12,7 +12,7 @@ use windows::{
 use crate::{
     backend::{Backend, BackendFuture, CancelCall, RecognitionDone},
     error::{ErrorKind, OcrError},
-    geometry::{bounding, rect_corners, rotate_about, union},
+    geometry::{bounding, fitted, rect_corners, rotate_about, union},
     input::ImageInput,
     language::{primary, requested},
     options::{RecognitionOptions, Script},
@@ -109,18 +109,6 @@ fn int_rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
         right: (x + width).round() as i32,
         bottom: (y + height).round() as i32,
     }
-}
-
-fn fitted(width: u32, height: u32, limit: u32) -> Option<(u32, u32)> {
-    let longest = width.max(height);
-    if longest <= limit {
-        return None;
-    }
-    let shrink = |side: u32| {
-        let scaled = u64::from(side) * u64::from(limit) / u64::from(longest);
-        (scaled as u32).max(1)
-    };
-    Some((shrink(width), shrink(height)))
 }
 
 fn downscaled(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
@@ -466,13 +454,6 @@ mod tests {
                 bottom: 27
             }
         );
-    }
-
-    #[test]
-    fn a_large_picture_is_fitted_inside_the_engine_limit() {
-        assert_eq!(fitted(2_600, 100, 2_600), None);
-        assert_eq!(fitted(10_800, 3_120, 2_600), Some((2_600, 751)));
-        assert_eq!(fitted(1, 9_000, 2_600), Some((1, 2_600)));
     }
 
     #[test]

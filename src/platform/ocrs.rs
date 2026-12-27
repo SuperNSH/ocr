@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
-use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
+use image::{
+    DynamicImage, ImageBuffer, ImageDecoder, ImageReader, Pixel, Rgba, imageops,
+    metadata::Orientation,
+};
 use ocrs::{
     ImageSource, OcrEngine, OcrEngineParams, TextChar, TextItem, TextLine as OcrsTextLine, TextWord,
 };
@@ -11,12 +14,15 @@ use rten_imageproc::RotatedRect;
 
 use crate::backend::{Backend, BackendFuture, CancelCall, RecognitionDone};
 use crate::error::{ErrorKind, OcrError};
-use crate::geometry::{Baseline, Span, rect_corners, union};
+use crate::geometry::{Baseline, Span, fitted, rect_corners, union};
 use crate::input::ImageInput;
 use crate::language::ocrs_reads;
 use crate::options::RecognitionOptions;
 use crate::platform::Stop;
-use crate::text::{RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol};
+use crate::text::{Point, RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol};
+
+// why: ocrs pads word boxes by 3 px and drops regions under 100 px² of its input, so huge pictures lose letter edges.
+const LONGEST_SIDE: u32 = 1600;
 
 static LANGUAGES: LazyLock<Vec<String>> = LazyLock::new(|| vec!["en".to_string()]);
 
@@ -253,7 +259,7 @@ async fn run_recognition(
     deadline: Option<f64>,
 ) -> Result<RecognizedText, OcrError> {
     checkpoint(stop, deadline).await?;
-    let input = prepare_input(engine, image)?;
+    let Prepared { input, enlarge } = prepare_input(engine, image)?;
     checkpoint(stop, deadline).await?;
     let words = engine.detect_words(&input)?;
     checkpoint(stop, deadline).await?;
@@ -265,7 +271,8 @@ async fn run_recognition(
         lines.extend(
             step.iter()
                 .zip(recognized)
-                .filter_map(|(words, line)| Some(map_line(words, &line?))),
+                .filter_map(|(words, line)| Some(map_line(words, &line?)))
+                .map(|line| in_input_pixels(line, enlarge)),
         );
     }
     let text = lines
@@ -276,23 +283,79 @@ async fn run_recognition(
     Ok(build_recognized_text(lines, text))
 }
 
-fn prepare_input(engine: &OcrEngine, image: &ImageInput) -> Result<ocrs::OcrInput, OcrError> {
+struct Prepared {
+    input: ocrs::OcrInput,
+    enlarge: (f64, f64),
+}
+
+fn prepare_input(engine: &OcrEngine, image: &ImageInput) -> Result<Prepared, OcrError> {
     match image {
-        ImageInput::Encoded(bytes) => {
-            let decoded = decode_encoded(bytes)?;
-            let source = ImageSource::from_bytes(decoded.as_raw(), decoded.dimensions())
-                .map_err(|_| invalid_image())?;
-            Ok(engine.prepare_input(source)?)
-        }
+        ImageInput::Encoded(bytes) => prepare_pixels(engine, &decode_encoded(bytes)?),
         ImageInput::Rgba {
             width,
             height,
             data,
         } => {
-            let source =
-                ImageSource::from_bytes(data, (*width, *height)).map_err(|_| invalid_image())?;
-            Ok(engine.prepare_input(source)?)
+            let pixels = ImageBuffer::<Rgba<u8>, _>::from_raw(*width, *height, data.as_slice())
+                .ok_or_else(invalid_image)?;
+            prepare_pixels(engine, &pixels)
         }
+    }
+}
+
+fn prepare_pixels<P, C>(
+    engine: &OcrEngine,
+    pixels: &ImageBuffer<P, C>,
+) -> Result<Prepared, OcrError>
+where
+    P: Pixel<Subpixel = u8> + 'static,
+    C: std::ops::Deref<Target = [u8]>,
+{
+    let (width, height) = pixels.dimensions();
+    let smaller = fitted(width, height, LONGEST_SIDE)
+        .map(|(width, height)| imageops::thumbnail(pixels, width, height));
+    let (data, size): (&[u8], (u32, u32)) = match &smaller {
+        Some(smaller) => (smaller, smaller.dimensions()),
+        None => (pixels, (width, height)),
+    };
+    let source = ImageSource::from_bytes(data, size).map_err(|_| invalid_image())?;
+    Ok(Prepared {
+        input: engine.prepare_input(source)?,
+        enlarge: (
+            f64::from(width) / f64::from(size.0),
+            f64::from(height) / f64::from(size.1),
+        ),
+    })
+}
+
+fn in_input_pixels(mut line: TextLine, enlarge: (f64, f64)) -> TextLine {
+    enlarge_box(&mut line.bounding_box, &mut line.corner_points, enlarge);
+    for element in &mut line.elements {
+        enlarge_box(
+            &mut element.bounding_box,
+            &mut element.corner_points,
+            enlarge,
+        );
+        for symbol in &mut element.symbols {
+            enlarge_box(&mut symbol.bounding_box, &mut symbol.corner_points, enlarge);
+        }
+    }
+    line
+}
+
+fn enlarge_box(rect: &mut Rect, corners: &mut [Point], (x, y): (f64, f64)) {
+    let times = |value: i32, by: f64| (f64::from(value) * by).round() as i32;
+    *rect = Rect {
+        left: times(rect.left, x),
+        top: times(rect.top, y),
+        right: times(rect.right, x),
+        bottom: times(rect.bottom, y),
+    };
+    for corner in corners {
+        *corner = Point {
+            x: times(corner.x, x),
+            y: times(corner.y, y),
+        };
     }
 }
 
@@ -432,8 +495,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        ENGINE, LANGUAGES, NativeBackend, OcrsBackend, build_recognized_text, decode_encoded, lock,
-        map_rect, use_ocrs_models,
+        ENGINE, LANGUAGES, NativeBackend, OcrsBackend, build_recognized_text, decode_encoded,
+        in_input_pixels, lock, map_rect, use_ocrs_models,
     };
     use crate::backend::{Backend, RecognitionDone};
     use crate::error::ErrorKind;
@@ -527,6 +590,28 @@ mod tests {
                 bottom: 30
             }
         );
+    }
+
+    #[test]
+    fn a_shrunk_picture_answers_in_the_input_s_pixels() {
+        let bounds = Rect {
+            left: 1,
+            top: 2,
+            right: 11,
+            bottom: 12,
+        };
+        let shrunk = line("a", bounds, vec![element("a", bounds)]);
+        let found = in_input_pixels(shrunk, (4.0, 3.0));
+        let expected = Rect {
+            left: 4,
+            top: 6,
+            right: 44,
+            bottom: 36,
+        };
+        assert_eq!(found.bounding_box, expected);
+        assert_eq!(found.corner_points, corner_points(&expected));
+        assert_eq!(found.elements[0].bounding_box, expected);
+        assert_eq!(found.elements[0].corner_points, corner_points(&expected));
     }
 
     #[test]
