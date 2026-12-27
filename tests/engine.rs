@@ -7,6 +7,8 @@ use nsh_ocr::{ImageInput, RecognizedText, TextLine, TextRecognizer};
 
 const ROTATED: &[u8] = include_bytes!("fixtures/hello-ocr-exif6.jpg");
 const TILTED: &[u8] = include_bytes!("fixtures/hello-ocr-tilted.png");
+const SMALL_PRINT: &[u8] = include_bytes!("fixtures/page-8pt.png");
+const SMALL_PRINT_TEXT: &str = include_str!("fixtures/page-8pt.txt");
 
 fn first_line(text: &RecognizedText) -> &TextLine {
     text.blocks
@@ -87,6 +89,38 @@ fn follows_tilted_text() {
     );
     let angle = line.angle.expect("the line has an angle");
     assert!((4.0..12.0).contains(&angle), "angle {angle}");
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|letter| letter.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+#[test]
+fn reads_8_point_print_on_an_a4_page_scanned_at_300_dpi() {
+    let text = read(&encoded(SMALL_PRINT)).text;
+    let mut unclaimed = words(&text);
+    let expected = words(SMALL_PRINT_TEXT);
+    let mut missed = Vec::new();
+    for word in &expected {
+        match unclaimed.iter().position(|read| read == word) {
+            Some(at) => drop(unclaimed.swap_remove(at)),
+            None => missed.push(word),
+        }
+    }
+    assert!(
+        missed.len() * 10 <= expected.len(),
+        "{} of {} words missed: {missed:?} in {text:?}",
+        missed.len(),
+        expected.len()
+    );
 }
 
 #[test]
