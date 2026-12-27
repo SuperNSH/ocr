@@ -13,6 +13,13 @@ pub(crate) fn requested(options: &RecognitionOptions) -> Vec<String> {
     }
 }
 
+#[cfg(any(
+    test,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "windows",
+    target_arch = "wasm32"
+))]
 pub(crate) fn primary(tag: &str) -> String {
     tag.split(['-', '_'])
         .next()
