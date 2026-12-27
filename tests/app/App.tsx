@@ -33,9 +33,9 @@ async function check(name: string, run: () => Promise<void>) {
   }
 }
 
-async function codeOf(image: ImageInput): Promise<string> {
+async function codeOf(image: ImageInput, languages: string[] = []): Promise<string> {
   try {
-    await new TextRecognizer().processImage(image);
+    await new TextRecognizer().processImage(image, { languages });
     return "no error";
   } catch (error: unknown) {
     return asOcrError(error).code;
@@ -68,6 +68,12 @@ async function run() {
     const text = await new TextRecognizer().processImage(upright);
     const words = text.blocks[0]?.lines[0]?.elements.map((word) => word.text) ?? [];
     if (words.length !== 2) throw new Error(`words ${JSON.stringify(words)}`);
+  });
+  await check("language without a model", async () => {
+    for (const language of ["ru-RU", "ar", "el-GR", "th-TH"]) {
+      const code = await codeOf(upright, [language]);
+      if (code !== "ERR_OCR_UNSUPPORTED_LANGUAGE") throw new Error(`${language}: ${code}`);
+    }
   });
   await check("fractional timeout", async () => {
     saysHelloOcr(await new TextRecognizer().processImage(upright, { timeoutMs: 90000.5 }));

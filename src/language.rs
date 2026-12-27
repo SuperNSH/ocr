@@ -50,15 +50,49 @@ pub(crate) fn ocrs_reads(options: &RecognitionOptions) -> bool {
     requested(options).iter().all(|tag| primary(tag) == "en")
 }
 
+// why: the Latin-script languages of https://developers.google.com/ml-kit/vision/text-recognition/v2/languages
 #[cfg(any(test, target_os = "android"))]
-fn script_of(tag: &str) -> Script {
-    match primary(tag).as_str() {
-        "zh" | "yue" => Script::Chinese,
-        "ja" => Script::Japanese,
-        "ko" => Script::Korean,
-        "hi" | "mr" | "ne" | "sa" => Script::Devanagiri,
-        _ => Script::Latin,
+const ML_KIT_LATIN: &[&str] = &[
+    "af", "az", "bs", "ca", "ceb", "cs", "cy", "da", "de", "en", "eo", "es", "et", "eu", "fi",
+    "fil", "fr", "ga", "gl", "hr", "ht", "hu", "id", "is", "it", "jv", "la", "lt", "lv", "ms",
+    "mt", "nb", "nl", "nn", "no", "pl", "pt", "ro", "sk", "sl", "sq", "sv", "sw", "tl", "tr", "uz",
+    "vi", "zu",
+];
+
+#[cfg(any(test, target_os = "android"))]
+fn script_of(tag: &str) -> Option<Script> {
+    let written_in = tag
+        .split(['-', '_'])
+        .nth(1)
+        .filter(|part| part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    if let Some(written_in) = written_in {
+        return match written_in.to_ascii_lowercase().as_str() {
+            "latn" => Some(Script::Latin),
+            "hani" | "hans" | "hant" => Some(Script::Chinese),
+            "hira" | "jpan" | "kana" => Some(Script::Japanese),
+            "hang" | "kore" => Some(Script::Korean),
+            "deva" => Some(Script::Devanagiri),
+            _ => None,
+        };
     }
+    match primary(tag).as_str() {
+        "zh" | "yue" => Some(Script::Chinese),
+        "ja" => Some(Script::Japanese),
+        "ko" => Some(Script::Korean),
+        "hi" | "mr" | "ne" | "sa" => Some(Script::Devanagiri),
+        language => ML_KIT_LATIN.contains(&language).then_some(Script::Latin),
+    }
+}
+
+// why: ML Kit's Chinese, Devanagari, Japanese and Korean models also read Latin.
+#[cfg(any(test, target_os = "android"))]
+fn one_model_for(tags: &[String]) -> Option<Script> {
+    tags.iter()
+        .try_fold(Script::Latin, |model, tag| match (model, script_of(tag)?) {
+            (model, Script::Latin) => Some(model),
+            (Script::Latin, script) => Some(script),
+            (model, script) => (model == script).then_some(model),
+        })
 }
 
 #[cfg(any(test, target_os = "android"))]
@@ -74,22 +108,14 @@ pub(crate) fn android_route(
     bundled: &[Script],
 ) -> Result<Route, OcrError> {
     let script = if options.languages.is_empty() {
-        options.script
+        Some(options.script)
     } else {
-        // why: ML Kit's Chinese, Devanagari, Japanese and Korean models also read Latin.
-        options
-            .languages
-            .iter()
-            .map(|tag| script_of(tag))
-            .find(|&script| script != Script::Latin)
-            .unwrap_or(Script::Latin)
+        one_model_for(&options.languages)
     };
-    if bundled.contains(&script) {
-        Ok(Route::MlKit(script))
-    } else if script == Script::Latin && ocrs_reads(options) {
-        Ok(Route::Ocrs)
-    } else {
-        Err(OcrError::new(ErrorKind::UnsupportedLanguage))
+    match script {
+        Some(script) if bundled.contains(&script) => Ok(Route::MlKit(script)),
+        Some(Script::Latin) if ocrs_reads(options) => Ok(Route::Ocrs),
+        _ => Err(OcrError::new(ErrorKind::UnsupportedLanguage)),
     }
 }
 
@@ -183,6 +209,45 @@ mod tests {
             android_route(&chinese, &[]),
         ] {
             assert_eq!(refused.unwrap_err().kind(), ErrorKind::UnsupportedLanguage);
+        }
+    }
+
+    #[test]
+    fn android_refuses_a_language_no_bundled_model_reads() {
+        let all = [
+            Script::Latin,
+            Script::Chinese,
+            Script::Devanagiri,
+            Script::Japanese,
+            Script::Korean,
+        ];
+        let route = |languages: &[&str]| android_route(&options(Script::Latin, languages), &all);
+        for refused in [
+            &["ru-RU"][..],
+            &["ar"],
+            &["el-GR"],
+            &["th-TH"],
+            &["th-u-nu-latn"],
+            &["sr"],
+            &["sr-Cyrl-RS"],
+            &["en", "ru"],
+            &["ja", "ko"],
+        ] {
+            assert_eq!(
+                route(refused).map_err(|error| error.kind()),
+                Err(ErrorKind::UnsupportedLanguage),
+                "{refused:?}"
+            );
+        }
+        for (languages, script) in [
+            (&["sr-Latn-RS"][..], Script::Latin),
+            (&["ru_Latn"], Script::Latin),
+            (&["nb-NO", "fil"], Script::Latin),
+            (&["en-US-u-nu-thai"], Script::Latin),
+            (&["zh-Hant-TW", "en"], Script::Chinese),
+            (&["mr-IN", "hi"], Script::Devanagiri),
+        ] {
+            assert_eq!(route(languages), Ok(Route::MlKit(script)), "{languages:?}");
         }
     }
 
