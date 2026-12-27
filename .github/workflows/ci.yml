@@ -169,6 +169,22 @@ jobs:
           cd "$RUNNER_TEMP/e2e"
           nsh package App.tsx --target android --abi x86_64 --out "$RUNNER_TEMP/ocrs"
           cp "$(find "$RUNNER_TEMP/ocrs" -name '*.apk' | head -1)" "$RUNNER_TEMP/e2e-ocrs.apk"
+      - name: Pin JDK 17 for Gradle
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "17"
+      # why: NSH takes no Maven dependency, so an app gets ML Kit from a Gradle APK merged with NSH's.
+      - name: Add ML Kit to the same app
+        env:
+          NSH_APPLICATION_ID: dev.supernsh.ocr.e2e
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$RUNNER_TEMP/gradle-8.10.2/bin/gradle" --no-daemon -p examples/demo/android assembleDebug
+          examples/demo/android/merge-nsh-into-apk.sh "$RUNNER_TEMP/e2e-ocrs.apk" \
+            examples/demo/android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/e2e-mlkit.apk"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -181,7 +197,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: scripts/android-e2e.sh "$RUNNER_TEMP/e2e-ocrs.apk"
+          script: scripts/android-e2e.sh "$RUNNER_TEMP/e2e-ocrs.apk" ocrs "$RUNNER_TEMP/e2e-mlkit.apk" mlkit
 
   web:
     runs-on: ubuntu-latest

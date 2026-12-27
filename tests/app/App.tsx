@@ -57,7 +57,9 @@ async function run() {
     if (!languages.some((language) => language.startsWith("en"))) throw new Error("no English");
   });
   await check("upright", async () => {
-    saysHelloOcr(await new TextRecognizer().processImage(upright));
+    const text = await new TextRecognizer().processImage(upright);
+    saysHelloOcr(text);
+    note(`INFO engine ${text.blocks[0]?.lines[0]?.confidence == null ? "without" : "with"} confidence`);
   });
   await check("exif orientation", async () => {
     saysHelloOcr(await new TextRecognizer().processImage(rotated));
@@ -73,6 +75,17 @@ async function run() {
   await check("missing file", async () => {
     const code = await codeOf({ path: "/nsh-ocr/does-not-exist.png" });
     if (code !== "ERR_OCR_IO_FAILED") throw new Error(code);
+  });
+  await check("missing content URI", async () => {
+    const code = await codeOf({ path: "content://dev.supernsh.ocr.missing/none.png" });
+    if (code !== "ERR_OCR_IO_FAILED") throw new Error(code);
+  });
+  await check("resource URI", async () => {
+    note(`INFO resource ${await codeOf({ path: "android.resource://android/drawable/sym_def_app_icon" })}`);
+  });
+  await check("status reaches JavaScript", async () => {
+    const code = await codeOf({ encoded: new Uint8Array([1, 2, 3, 4]) });
+    if (code !== "ERR_OCR_INVALID_IMAGE") throw new Error(code);
   });
   await check("close is per recognizer", async () => {
     await new TextRecognizer().close();
