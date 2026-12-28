@@ -1,3 +1,5 @@
+use crate::error::{ErrorKind, OcrError};
+
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Script {
@@ -35,7 +37,17 @@ impl Script {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RecognitionOptions {
     pub script: Script,
+    pub languages: Vec<String>,
     pub timeout_ms: Option<u64>,
+}
+
+impl RecognitionOptions {
+    pub(crate) fn validate(&self) -> Result<(), OcrError> {
+        if self.timeout_ms == Some(0) || self.languages.iter().any(|tag| tag.trim().is_empty()) {
+            return Err(OcrError::new(ErrorKind::InvalidArgument));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -64,8 +76,28 @@ mod tests {
             RecognitionOptions::default(),
             RecognitionOptions {
                 script: Script::Latin,
+                languages: Vec::new(),
                 timeout_ms: None,
             }
         );
+    }
+
+    #[test]
+    fn a_blank_language_and_a_zero_timeout_are_refused() {
+        let blank = RecognitionOptions {
+            languages: vec![" ".to_owned()],
+            ..RecognitionOptions::default()
+        };
+        let zero = RecognitionOptions {
+            timeout_ms: Some(0),
+            ..RecognitionOptions::default()
+        };
+        for options in [blank, zero] {
+            assert_eq!(
+                options.validate().unwrap_err().kind(),
+                ErrorKind::InvalidArgument
+            );
+        }
+        assert_eq!(RecognitionOptions::default().validate(), Ok(()));
     }
 }

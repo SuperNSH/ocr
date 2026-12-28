@@ -8,11 +8,23 @@ repository = "https://github.com/SuperNSH/ocr"
 authors = ["hmziqrs"]
 readme = "README.md"
 keywords = ["nshm", "nsh", "ocr", "text-recognition", "image"]
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**"]
+include = [
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/nsh.json",
+    "/src/**",
+    "/tests/fixtures/hello-ocr-exif6.jpg",
+    "/tsx/**",
+]
 
 [workspace]
 exclude = ["examples"]
 resolver = "3"
+
+[profile.dev.package."*"]
+# why: rten runs the ocrs models too slowly to test without optimisation.
+opt-level = 2
 
 [lib]
 name = "nsh_ocr"
@@ -25,11 +37,11 @@ tokio = { version = "1.54.1", default-features = false, features = ["sync", "tim
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6.5"
-objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "VNObservation", "objc2-core-foundation", "objc2-core-graphics"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "VNObservation", "objc2-core-foundation", "objc2-core-graphics", "objc2-image-io"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSRange"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGDataProvider"] }
-objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "CGImageProperties", "objc2-core-graphics"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.4"
@@ -39,12 +51,19 @@ ndk-context = "0.1.1"
 windows = { version = "0.62.2", features = ["Media_Ocr", "Globalization", "Graphics_Imaging", "Foundation", "Storage_Streams"] }
 windows-future = { version = "0.3.2", features = ["std"] }
 
-[target.'cfg(any(target_os = "linux", target_arch = "wasm32"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", target_arch = "wasm32"))'.dependencies]
 ocrs = "0.14.0"
 rten = { version = "0.28", default-features = false, features = ["rten_format", "onnx_format"] }
+rten-imageproc = "0.28"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 nsh-engine = { version = "0.11.1", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "test-util"] }
 

@@ -22,6 +22,7 @@ pub struct NativeImageInput {
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeRecognitionOptions {
     pub script: Option<String>,
+    pub languages: Option<Vec<String>>,
     pub timeout_ms: Option<u64>,
 }
 
@@ -86,7 +87,9 @@ impl NativeTextRecognizer {
     }
 
     pub async fn use_ocrs_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), JsError> {
-        set_models(detection, recognition).map_err(into_js)
+        off_thread(move || set_models(detection, recognition))
+            .await
+            .map_err(into_js)
     }
 
     pub async fn supported_languages(this: Instance<Self>) -> Result<Vec<String>, JsError> {
@@ -100,8 +103,10 @@ impl NativeTextRecognizer {
         options: Option<NativeRecognitionOptions>,
     ) -> Result<NativeRecognizedText, JsError> {
         let recognizer = this.with(|native| native.recognizer.clone());
-        let image = to_image_input(image).map_err(into_js)?;
         let options = to_options(options.unwrap_or_default()).map_err(into_js)?;
+        let image = off_thread(move || to_image_input(image))
+            .await
+            .map_err(into_js)?;
         let text = recognizer
             .process_image(&image, &options)
             .await
@@ -128,7 +133,27 @@ impl Default for NativeTextRecognizer {
 }
 
 fn into_js(error: OcrError) -> JsError {
-    JsError::Error(error.kind().message().to_owned()).with_code(error.code())
+    let js = JsError::Error(error.kind().message().to_owned()).with_code(error.code());
+    match error.status() {
+        Some(status) => js.with("status", status),
+        None => js,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, OcrError> + Send + 'static,
+) -> Result<T, OcrError> {
+    let running = nsh_core::prelude::blocking(work);
+    match tokio::time::timeout(crate::platform::ENGINE_LIMIT, running).await {
+        Ok(joined) => joined.map_err(|_| OcrError::new(ErrorKind::Backend))?,
+        Err(_) => Err(OcrError::new(ErrorKind::Timeout)),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn off_thread<T>(work: impl FnOnce() -> Result<T, OcrError>) -> Result<T, OcrError> {
+    work()
 }
 
 const SCRIPTS: [Script; 5] = [
@@ -145,10 +170,7 @@ fn script_from_name(name: &str) -> Option<Script> {
 
 fn to_image_input(image: NativeImageInput) -> Result<ImageInput, OcrError> {
     match (image.path, image.encoded, image.rgba) {
-        (Some(path), None, None) if path.is_empty() => Err(OcrError::new(ErrorKind::InvalidImage)),
-        (Some(path), None, None) => std::fs::read(&path)
-            .map(ImageInput::Encoded)
-            .map_err(|_| OcrError::new(ErrorKind::IoFailed)),
+        (Some(path), None, None) => ImageInput::from_path(&path),
         (None, Some(encoded), None) => Ok(ImageInput::Encoded(encoded)),
         (None, None, Some(rgba)) => Ok(ImageInput::Rgba {
             width: rgba.width,
@@ -168,16 +190,17 @@ fn to_options(options: NativeRecognitionOptions) -> Result<RecognitionOptions, O
     };
     Ok(RecognitionOptions {
         script,
+        languages: options.languages.unwrap_or_default(),
         timeout_ms: options.timeout_ms,
     })
 }
 
 fn set_models(detection: Vec<u8>, recognition: Vec<u8>) -> Result<(), OcrError> {
-    #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_arch = "wasm32"))]
     {
         crate::platform::ocrs::use_ocrs_models(detection, recognition)
     }
-    #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_arch = "wasm32")))]
     {
         let _ = (detection, recognition);
         Err(OcrError::new(ErrorKind::NotAvailable))
@@ -248,7 +271,7 @@ mod tests {
         assert_eq!(script_from_name("cyrillic"), None);
         let error = to_options(NativeRecognitionOptions {
             script: Some("cyrillic".to_owned()),
-            timeout_ms: None,
+            ..NativeRecognitionOptions::default()
         })
         .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -262,10 +285,12 @@ mod tests {
         );
         let options = to_options(NativeRecognitionOptions {
             script: Some("japanese".to_owned()),
+            languages: Some(vec!["ja-JP".to_owned(), "en".to_owned()]),
             timeout_ms: Some(5_000),
         })
         .unwrap();
         assert_eq!(options.script, Script::Japanese);
+        assert_eq!(options.languages, ["ja-JP", "en"]);
         assert_eq!(options.timeout_ms, Some(5_000));
     }
 
@@ -329,14 +354,14 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidImage);
     }
 
-    #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_arch = "wasm32"))]
     #[test]
     fn junk_models_fail_to_parse_and_store_nothing() {
         let error = set_models(b"junk".to_vec(), b"junk".to_vec()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ModelNotLoaded);
     }
 
-    #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_arch = "wasm32")))]
     #[test]
     fn models_are_not_available_without_the_ocrs_engine() {
         let error = set_models(b"junk".to_vec(), b"junk".to_vec()).unwrap_err();
@@ -413,6 +438,18 @@ mod tests {
         assert_eq!(symbol.bounding_box.bottom, 3);
         assert_eq!(symbol.confidence, Some(0.9));
         assert_eq!(symbol.corner_points, vec![Point { x: 0, y: 1 }]);
+    }
+
+    #[test]
+    fn an_error_keeps_the_platform_status() {
+        let js = into_js(OcrError::new(ErrorKind::Backend).with_status(13));
+        let JsError::Fields(fields) = &js else {
+            panic!("the error carries its status as a field");
+        };
+        assert_eq!(
+            fields.field("status").and_then(|status| status.as_i64()),
+            Some(13)
+        );
     }
 
     #[test]

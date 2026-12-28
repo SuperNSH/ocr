@@ -26,6 +26,7 @@ function nativeImage(image: ImageInput): NativeImageInput {
 function nativeOptions(options: RecognitionOptions): NativeRecognitionOptions {
   const result: NativeRecognitionOptions = {};
   if (options.script !== undefined) result.script = options.script;
+  if (options.languages !== undefined) result.languages = options.languages;
   if (options.timeoutMs !== undefined) result.timeoutMs = options.timeoutMs;
   return result;
 }

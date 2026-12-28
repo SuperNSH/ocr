@@ -26,4 +26,6 @@ test("Recognize settles the result line", async () => {
   await app.press("id:recognize");
   const result = await lineSettles(app, 2, "Recognizing");
   expect(result).not.toBe("Recognizing");
+  expect(result).not.toContain("ERR_OCR_");
+  expect(result).not.toBe("unknown error");
 }, 180000);

@@ -12,6 +12,8 @@ export interface RecognizeArgs {
 
 type Outcome = { ok: true; value: RecognizedText } | { ok: false; error: OcrError };
 
+const LONGEST_TIMER_MS = 2_147_483_647;
+
 export class TextRecognizer {
   private readonly backend: OcrBackend;
   private readonly script: Script;
@@ -34,7 +36,10 @@ export class TextRecognizer {
   processImage(image: ImageInput, options: RecognitionOptions = {}): Promise<RecognizedText> {
     try {
       validateImageInput(image);
-      if (options.timeoutMs !== undefined && !(options.timeoutMs > 0)) {
+      if (options.timeoutMs !== undefined && !(options.timeoutMs > 0 && Number.isFinite(options.timeoutMs))) {
+        throw ocrError("ERR_OCR_INVALID_ARGUMENT");
+      }
+      if (options.languages?.some((tag) => tag.trim() === "")) {
         throw ocrError("ERR_OCR_INVALID_ARGUMENT");
       }
       if (options.script !== undefined && !(options.script in SCRIPT_LANGUAGES)) {
@@ -44,6 +49,7 @@ export class TextRecognizer {
     } catch (error: unknown) {
       return Promise.reject(error);
     }
+    const effective = this.optionsFor(options);
     return new Promise<RecognizedText>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -56,14 +62,14 @@ export class TextRecognizer {
         else reject(outcome.error);
       };
       this.pending.add(settle);
-      if (options.timeoutMs !== undefined) {
+      if (effective.timeoutMs !== undefined) {
         timer = setTimeout(() => {
           settle({ ok: false, error: ocrError("ERR_OCR_TIMEOUT") });
-        }, options.timeoutMs);
+        }, effective.timeoutMs);
       }
       let running: Promise<RecognizedText>;
       try {
-        running = this.backend.processImage(image, this.optionsFor(options));
+        running = this.backend.processImage(image, effective);
       } catch (error: unknown) {
         running = Promise.reject(error);
       }
@@ -87,7 +93,12 @@ export class TextRecognizer {
 
   private optionsFor(options: RecognitionOptions): RecognitionOptions {
     const effective: RecognitionOptions = { script: options.script ?? this.script };
-    if (options.timeoutMs !== undefined) effective.timeoutMs = options.timeoutMs;
+    if (options.languages !== undefined && options.languages.length > 0) {
+      effective.languages = [...options.languages];
+    }
+    if (options.timeoutMs !== undefined) {
+      effective.timeoutMs = Math.min(Math.ceil(options.timeoutMs), LONGEST_TIMER_MS);
+    }
     return effective;
   }
 

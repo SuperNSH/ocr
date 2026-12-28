@@ -26,9 +26,22 @@ test -d "$work/nsh/assets"
 cp "$shell_apk" "$work/merged.apk"
 zip -q -X -d "$work/merged.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.EC' 'META-INF/*.MF' 2>/dev/null || true
 
+# why: ART loads classes.dex, classes2.dex and so on until the first gap, and Gradle may use several.
+unzip -Z1 "$work/merged.apk" > "$work/entries"
+
+# why: Android installs an app on an ABI it has any library for, and libnsh.so is only built for NSH's.
+for abi in $(sed -n 's|^lib/\([^/]*\)/.*|\1|p' "$work/entries" | sort -u); do
+    [ -d "$work/nsh/lib/$abi" ] || zip -q -X -d "$work/merged.apk" "lib/$abi/*"
+done
+
+next=2
+while grep -qx "classes$next.dex" "$work/entries"; do
+    next=$((next + 1))
+done
+
 cd "$work/nsh"
-mv classes.dex classes2.dex
-zip -q -X "$work/merged.apk" classes2.dex
+mv classes.dex "classes$next.dex"
+zip -q -X "$work/merged.apk" "classes$next.dex"
 zip -q -X -0 -r "$work/merged.apk" lib
 zip -q -X -r "$work/merged.apk" assets
 

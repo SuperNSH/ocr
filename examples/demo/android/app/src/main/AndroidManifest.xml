@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NSH's own Android manifest (nsh-cli/src/android.rs manifest_xml),
-     replicated so the shell APK starts the very same NSH activity. -->
+<!-- why: AppActivity expects what `nsh package` writes for a TSX app; the Rust-app meta-data would make it skip the bundle and crash. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Text actions (Translate and the like) the selection menu offers,
-        as TextView's: Android 11+ hides other apps' activities otherwise. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <!-- why: Android 11+ hides other apps' text actions (Translate and the like) from the selection menu without this query. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
@@ -16,12 +17,9 @@
         android:enableOnBackInvokedCallback="true"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <meta-data android:name="com.longbridge.nsh.RUST" android:value="true" />
-        <!-- Serves the app's own files to the apps that open them
-             (`SystemUi.openPath`): the authority matches what
-             `FilesProvider.uriFor` builds. -->
+        <!-- why: NSH's FilesProvider.uriFor builds this authority to hand the app's files to other apps. -->
         <provider android:name="com.longbridge.nsh.FilesProvider"
-            android:authorities="dev.supernsh.ocr.demo.files"
+            android:authorities="${applicationId}.files"
             android:exported="false"
             android:grantUriPermissions="true" />
         <activity android:name="com.longbridge.nsh.AppActivity" android:exported="true"

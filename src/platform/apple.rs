@@ -1,26 +1,37 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::thread;
+use std::ptr::null;
 
-use objc2::AnyThread;
-use objc2_core_foundation::{CFData, CFRetained};
+use objc2::{AnyThread, rc::Retained};
+use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CGPoint};
 use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSString};
-use objc2_image_io::CGImageSource;
+use objc2_foundation::{NSArray, NSDictionary, NSRange, NSString};
+use objc2_image_io::{CGImagePropertyOrientation, CGImageSource, kCGImagePropertyOrientation};
 use objc2_vision::{
-    VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
+    VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRectangleObservation,
+    VNRequest, VNRequestTextRecognitionLevel,
 };
 
 use crate::{
-    backend::{Backend, BackendFuture, RecognitionDone},
+    backend::{Backend, BackendFuture, CancelCall, RecognitionDone},
     error::{ErrorKind, OcrError},
+    geometry::{angle_of, bounding, rect_corners, union},
     input::ImageInput,
+    language::{matching, requested},
     options::RecognitionOptions,
-    text::{Point, RecognizedText, Rect, TextBlock, TextLine},
+    platform::{Stop, run_bounded},
+    text::{Point, RecognizedText, Rect, TextBlock, TextElement, TextLine, TextSymbol},
 };
 
 pub(crate) struct NativeBackend;
+
+fn invalid_image() -> OcrError {
+    OcrError::new(ErrorKind::InvalidImage)
+}
+
+fn backend_failure() -> OcrError {
+    OcrError::new(ErrorKind::Backend)
+}
 
 fn supported_recognition_languages() -> Result<Vec<String>, OcrError> {
     let request = VNRecognizeTextRequest::new();
@@ -28,23 +39,65 @@ fn supported_recognition_languages() -> Result<Vec<String>, OcrError> {
     // SAFETY: the method's only contract is the error convention; no memory-safety preconditions.
     unsafe { request.supportedRecognitionLanguagesAndReturnError() }
         .map(|languages| languages.to_vec().iter().map(|l| l.to_string()).collect())
-        .map_err(|error| OcrError::new(ErrorKind::Backend).with_status(error.code() as i64))
+        .map_err(|error| backend_failure().with_status(error.code() as i64))
 }
 
-fn cg_image(image: &ImageInput) -> Result<CFRetained<CGImage>, OcrError> {
+fn orientation_of(value: i32) -> CGImagePropertyOrientation {
+    match value {
+        2 => CGImagePropertyOrientation::UpMirrored,
+        3 => CGImagePropertyOrientation::Down,
+        4 => CGImagePropertyOrientation::DownMirrored,
+        5 => CGImagePropertyOrientation::LeftMirrored,
+        6 => CGImagePropertyOrientation::Right,
+        7 => CGImagePropertyOrientation::RightMirrored,
+        8 => CGImagePropertyOrientation::Left,
+        _ => CGImagePropertyOrientation::Up,
+    }
+}
+
+fn upright_size(orientation: CGImagePropertyOrientation, width: u32, height: u32) -> (u32, u32) {
+    match orientation {
+        CGImagePropertyOrientation::LeftMirrored
+        | CGImagePropertyOrientation::Right
+        | CGImagePropertyOrientation::RightMirrored
+        | CGImagePropertyOrientation::Left => (height, width),
+        _ => (width, height),
+    }
+}
+
+fn stored_orientation(source: &CGImageSource) -> CGImagePropertyOrientation {
+    // SAFETY: no options are passed, so no generic can be wrong.
+    let Some(properties) = (unsafe { source.properties_at_index(0, None) }) else {
+        return CGImagePropertyOrientation::Up;
+    };
+    // SAFETY: Image I/O keys its properties by CFString, and only the orientation, a CFNumber, is read.
+    let properties =
+        unsafe { CFRetained::cast_unchecked::<CFDictionary<CFString, CFNumber>>(properties) };
+    // SAFETY: the key is a constant string that Image I/O owns.
+    let key = unsafe { kCGImagePropertyOrientation };
+    properties
+        .get(key)
+        .and_then(|value| value.as_i32())
+        .map_or(CGImagePropertyOrientation::Up, orientation_of)
+}
+
+type Picture = (CFRetained<CGImage>, CGImagePropertyOrientation);
+
+fn picture(image: &ImageInput) -> Result<Picture, OcrError> {
     match image {
         ImageInput::Encoded(bytes) => {
             let data = CFData::from_bytes(bytes);
             // SAFETY: `data` is a CFData and no options are passed, so no generic can be wrong.
-            let source = unsafe { CGImageSource::with_data(&data, None) }
-                .ok_or_else(|| OcrError::new(ErrorKind::InvalidImage))?;
+            let source =
+                unsafe { CGImageSource::with_data(&data, None) }.ok_or_else(invalid_image)?;
             // SAFETY: the source is a live image source; count takes no options.
             if unsafe { source.count() } == 0 {
-                return Err(OcrError::new(ErrorKind::InvalidImage));
+                return Err(invalid_image());
             }
             // SAFETY: index 0 exists because count() reported at least one image.
-            unsafe { source.image_at_index(0, None) }
-                .ok_or_else(|| OcrError::new(ErrorKind::InvalidImage))
+            let decoded = unsafe { source.image_at_index(0, None) }.ok_or_else(invalid_image)?;
+            let orientation = stored_orientation(&source);
+            Ok((decoded, orientation))
         }
         ImageInput::Rgba {
             width,
@@ -52,13 +105,11 @@ fn cg_image(image: &ImageInput) -> Result<CFRetained<CGImage>, OcrError> {
             data,
         } => {
             let bytes = CFData::from_bytes(data);
-            let provider = CGDataProvider::with_cf_data(Some(&bytes))
-                .ok_or_else(|| OcrError::new(ErrorKind::InvalidImage))?;
-            let space =
-                CGColorSpace::new_device_rgb().ok_or_else(|| OcrError::new(ErrorKind::Backend))?;
+            let provider = CGDataProvider::with_cf_data(Some(&bytes)).ok_or_else(invalid_image)?;
+            let space = CGColorSpace::new_device_rgb().ok_or_else(backend_failure)?;
             let bitmap = CGBitmapInfo::from_bits_retain(CGImageAlphaInfo::Last.0);
             // SAFETY: decode is null, and 8-8-8-8 with alpha last is a supported bitmap format.
-            unsafe {
+            let decoded = unsafe {
                 CGImage::new(
                     *width as usize,
                     *height as usize,
@@ -68,69 +119,220 @@ fn cg_image(image: &ImageInput) -> Result<CFRetained<CGImage>, OcrError> {
                     Some(&space),
                     bitmap,
                     Some(&provider),
-                    std::ptr::null(),
+                    null(),
                     true,
                     CGColorRenderingIntent::RenderingIntentDefault,
                 )
             }
-            .ok_or_else(|| OcrError::new(ErrorKind::Backend))
+            .ok_or_else(backend_failure)?;
+            Ok((decoded, CGImagePropertyOrientation::Up))
         }
     }
 }
 
-fn recognize(image: &ImageInput, language: &str) -> Result<RecognizedText, OcrError> {
-    let cg = cg_image(image)?;
-    let width = CGImage::width(Some(&cg)) as u32;
-    let height = CGImage::height(Some(&cg)) as u32;
+struct Running(Retained<VNRecognizeTextRequest>);
+
+// SAFETY: -[VNRequest cancel] is made to be called while another thread performs the request.
+unsafe impl Send for Running {}
+
+impl Running {
+    fn cancel(self) {
+        // SAFETY: the request is retained, and cancel takes no arguments.
+        unsafe { self.0.cancel() }
+    }
+}
+
+struct Word<'a> {
+    text: &'a str,
+    start: usize,
+    length: usize,
+}
+
+fn words(line: &str) -> impl Iterator<Item = Word<'_>> {
+    let mut seen = 0;
+    let mut units = 0;
+    line.split_whitespace().map(move |text| {
+        let at = text.as_ptr() as usize - line.as_ptr() as usize;
+        units += line[seen..at].encode_utf16().count();
+        let start = units;
+        let length = text.encode_utf16().count();
+        units += length;
+        seen = at + text.len();
+        Word {
+            text,
+            start,
+            length,
+        }
+    })
+}
+
+struct Canvas {
+    width: u32,
+    height: u32,
+}
+
+struct Outline {
+    bounding_box: Rect,
+    corner_points: Vec<Point>,
+    angle: f32,
+}
+
+impl Canvas {
+    fn point(&self, point: CGPoint) -> Point {
+        Point {
+            x: (point.x * f64::from(self.width)).round() as i32,
+            y: ((1.0 - point.y) * f64::from(self.height)).round() as i32,
+        }
+    }
+
+    fn outline(&self, observation: &VNRectangleObservation) -> Outline {
+        // SAFETY: the observation is a live rectangle observation; the getters are plain.
+        let corner_points = unsafe {
+            [
+                observation.topLeft(),
+                observation.topRight(),
+                observation.bottomRight(),
+                observation.bottomLeft(),
+            ]
+        }
+        .map(|point| self.point(point));
+        let [top_left, top_right, ..] = corner_points;
+        let corner_points = corner_points.to_vec();
+        Outline {
+            bounding_box: bounding(&corner_points),
+            angle: angle_of(
+                (top_right.x - top_left.x) as f32,
+                (top_right.y - top_left.y) as f32,
+            ),
+            corner_points,
+        }
+    }
+
+    fn range(&self, text: &VNRecognizedText, start: usize, length: usize) -> Option<Outline> {
+        // SAFETY: the range lies inside the candidate's own string.
+        let observation =
+            unsafe { text.boundingBoxForRange_error(NSRange::new(start, length)) }.ok()?;
+        Some(self.outline(&observation))
+    }
+
+    fn element(
+        &self,
+        text: &VNRecognizedText,
+        word: &Word<'_>,
+        languages: &[String],
+    ) -> Option<TextElement> {
+        let outline = self.range(text, word.start, word.length)?;
+        let mut start = word.start;
+        let mut symbols = Vec::new();
+        for character in word.text.chars() {
+            let length = character.len_utf16();
+            if let Some(symbol) = self.range(text, start, length) {
+                symbols.push(TextSymbol {
+                    text: character.to_string(),
+                    bounding_box: symbol.bounding_box,
+                    languages: languages.to_vec(),
+                    corner_points: symbol.corner_points,
+                    confidence: None,
+                    angle: Some(symbol.angle),
+                });
+            }
+            start += length;
+        }
+        // why: Vision can answer every range inside a word with the box of the whole word.
+        if symbols.len() > 1
+            && symbols
+                .iter()
+                .all(|symbol| symbol.bounding_box == outline.bounding_box)
+        {
+            symbols.clear();
+        }
+        Some(TextElement {
+            text: word.text.to_owned(),
+            symbols,
+            bounding_box: outline.bounding_box,
+            languages: languages.to_vec(),
+            corner_points: outline.corner_points,
+            confidence: None,
+            angle: Some(outline.angle),
+        })
+    }
+}
+
+fn recognize(
+    image: &ImageInput,
+    wanted: &[String],
+    stop: &Stop,
+) -> Result<RecognizedText, OcrError> {
+    let supported = supported_recognition_languages()?;
+    let languages = wanted
+        .iter()
+        .map(|tag| {
+            matching(&supported, tag)
+                .cloned()
+                .ok_or_else(|| OcrError::new(ErrorKind::UnsupportedLanguage))
+        })
+        .collect::<Result<Vec<String>, OcrError>>()?;
+    let (cg, orientation) = picture(image)?;
+    let (width, height) = upright_size(
+        orientation,
+        CGImage::width(Some(&cg)) as u32,
+        CGImage::height(Some(&cg)) as u32,
+    );
+    let canvas = Canvas { width, height };
     let options = NSDictionary::new();
-    // SAFETY: the options dictionary's generic is VNImageOption, as declared, and alloc()'s
+    // SAFETY: the options dictionary is empty, so its generics cannot be wrong.
     let handler = unsafe {
-        VNImageRequestHandler::initWithCGImage_options(
+        VNImageRequestHandler::initWithCGImage_orientation_options(
             VNImageRequestHandler::alloc(),
             &cg,
+            orientation,
             &options,
         )
     };
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-    let language_string = NSString::from_str(language);
-    let language_ref: &NSString = &language_string;
-    request.setRecognitionLanguages(&NSArray::from_slice(&[language_ref]));
+    let names: Vec<Retained<NSString>> = languages
+        .iter()
+        .map(|language| NSString::from_str(language))
+        .collect();
+    request.setRecognitionLanguages(&NSArray::from_retained_slice(&names));
+    let running = Running(request.clone());
+    stop.on_stop(move || running.cancel());
+    if stop.is_stopped() {
+        return Err(OcrError::new(ErrorKind::Cancelled));
+    }
     let request_ref: &VNRequest = &request;
     let requests = NSArray::from_slice(&[request_ref]);
     handler
         .performRequests_error(&requests)
-        .map_err(|error| OcrError::new(ErrorKind::Backend).with_status(error.code() as i64))?;
-    // SAFETY: the request is live; the getter's return type matches its declaration.
-    let languages: Vec<String> = unsafe { request.recognitionLanguages() }
-        .to_vec()
-        .iter()
-        .map(|l| l.to_string())
-        .collect();
+        .map_err(|error| backend_failure().with_status(error.code() as i64))?;
     let lines = request
         .results()
         .map_or_else(Vec::new, |observations| observations.to_vec())
         .iter()
         .filter_map(|observation| {
             let text = observation.topCandidates(1).firstObject()?;
+            let string = text.string().to_string();
             // SAFETY: the observation is a live rectangle observation; the getter is plain.
-            let box_rect = unsafe { observation.boundingBox() };
-            let bounding_box = pixel_rect(
-                box_rect.origin.x,
-                box_rect.origin.y,
-                box_rect.size.width,
-                box_rect.size.height,
-                width,
-                height,
-            );
+            let area = unsafe { observation.boundingBox() };
+            let outline = canvas.outline(observation);
             Some(TextLine {
-                text: text.string().to_string(),
-                elements: Vec::new(),
-                bounding_box,
+                elements: words(&string)
+                    .filter_map(|word| canvas.element(&text, &word, &languages))
+                    .collect(),
+                bounding_box: pixel_rect(
+                    area.origin.x,
+                    area.origin.y,
+                    area.size.width,
+                    area.size.height,
+                    width,
+                    height,
+                ),
                 languages: languages.clone(),
-                corner_points: corner_points(&bounding_box),
+                corner_points: outline.corner_points,
                 confidence: Some(text.confidence()),
-                angle: None,
+                angle: Some(outline.angle),
+                text: string,
             })
         })
         .collect();
@@ -146,81 +348,23 @@ fn pixel_rect(x: f64, y: f64, w: f64, h: f64, width: u32, height: u32) -> Rect {
     }
 }
 
-fn corner_points(rect: &Rect) -> Vec<Point> {
-    vec![
-        Point {
-            x: rect.left,
-            y: rect.top,
-        },
-        Point {
-            x: rect.right,
-            y: rect.top,
-        },
-        Point {
-            x: rect.right,
-            y: rect.bottom,
-        },
-        Point {
-            x: rect.left,
-            y: rect.bottom,
-        },
-    ]
-}
-
-fn union_rects(rects: &[Rect]) -> Rect {
-    let mut covering = Rect {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    let mut any = false;
-    for rect in rects {
-        if !any {
-            covering = Rect {
-                left: rect.left,
-                top: rect.top,
-                right: rect.right,
-                bottom: rect.bottom,
-            };
-            any = true;
-            continue;
-        }
-        covering.left = covering.left.min(rect.left);
-        covering.top = covering.top.min(rect.top);
-        covering.right = covering.right.max(rect.right);
-        covering.bottom = covering.bottom.max(rect.bottom);
-    }
-    covering
-}
-
 fn joined_text(texts: &[&str]) -> String {
     texts.join("\n")
 }
 
 fn one_block(lines: Vec<TextLine>, languages: Vec<String>) -> RecognizedText {
-    if lines.is_empty() {
+    let Some(bounding_box) = union(lines.iter().map(|line| &line.bounding_box)) else {
         return RecognizedText {
             text: String::new(),
             blocks: Vec::new(),
         };
-    }
-    let boxes = lines
-        .iter()
-        .map(|line| Rect {
-            left: line.bounding_box.left,
-            top: line.bounding_box.top,
-            right: line.bounding_box.right,
-            bottom: line.bounding_box.bottom,
-        })
-        .collect::<Vec<_>>();
+    };
     let text = joined_text(
         &lines
             .iter()
             .map(|line| line.text.as_str())
             .collect::<Vec<_>>(),
     );
-    let bounding_box = union_rects(&boxes);
     RecognizedText {
         text: text.clone(),
         blocks: vec![TextBlock {
@@ -228,7 +372,7 @@ fn one_block(lines: Vec<TextLine>, languages: Vec<String>) -> RecognizedText {
             lines,
             bounding_box,
             languages,
-            corner_points: corner_points(&bounding_box),
+            corner_points: rect_corners(&bounding_box),
         }],
     }
 }
@@ -238,7 +382,7 @@ impl Backend for NativeBackend {
         Box::pin(async {
             nsh_core::prelude::blocking(supported_recognition_languages)
                 .await
-                .map_err(|_| OcrError::new(ErrorKind::Backend))?
+                .map_err(|_| backend_failure())?
         })
     }
 
@@ -248,22 +392,18 @@ impl Backend for NativeBackend {
         options: &RecognitionOptions,
         done: RecognitionDone,
     ) -> Result<(), OcrError> {
-        let language = options.script.primary_language();
-        let supported = supported_recognition_languages()?;
-        if !supported.iter().any(|item| item == language) {
-            return Err(OcrError::new(ErrorKind::UnsupportedLanguage));
-        }
+        self.start_cancellable(image, options, done).map(drop)
+    }
+
+    fn start_cancellable(
+        &self,
+        image: &ImageInput,
+        options: &RecognitionOptions,
+        done: RecognitionDone,
+    ) -> Result<Option<CancelCall>, OcrError> {
         let image = image.clone();
-        let language = language.to_owned();
-        let work = move || {
-            let answer = catch_unwind(AssertUnwindSafe(|| recognize(&image, &language)))
-                .unwrap_or_else(|_| Err(OcrError::new(ErrorKind::Backend)));
-            done(answer);
-        };
-        thread::Builder::new()
-            .spawn(work)
-            .map_err(|_| OcrError::new(ErrorKind::Backend))?;
-        Ok(())
+        let wanted = requested(options);
+        run_bounded(move |stop| recognize(&image, &wanted, stop), done).map(Some)
     }
 
     fn cancel_recognition(&self) {}
@@ -292,56 +432,31 @@ mod tests {
     }
 
     #[test]
+    fn words_are_counted_in_utf_16_units() {
+        let found: Vec<(&str, usize, usize)> = words(" 𝄞a  bc ")
+            .map(|word| (word.text, word.start, word.length))
+            .collect();
+        assert_eq!(found, [("𝄞a", 1, 3), ("bc", 6, 2)]);
+        assert_eq!(words("").count(), 0);
+    }
+
+    #[test]
+    fn a_sideways_photo_swaps_width_and_height() {
+        for value in 1..=4 {
+            assert_eq!(upright_size(orientation_of(value), 30, 20), (30, 20));
+        }
+        for value in 5..=8 {
+            assert_eq!(upright_size(orientation_of(value), 30, 20), (20, 30));
+        }
+        assert_eq!(orientation_of(0), CGImagePropertyOrientation::Up);
+    }
+
+    #[test]
     fn edges_round_to_the_nearest_pixel() {
         let rect = pixel_rect(0.125, 0.0, 0.5, 0.25, 100, 100);
         assert_eq!(
             (rect.left, rect.top, rect.right, rect.bottom),
             (13, 75, 63, 100)
-        );
-    }
-
-    #[test]
-    fn corners_go_clockwise_from_the_top_left() {
-        let rect = Rect {
-            left: 1,
-            top: 2,
-            right: 5,
-            bottom: 7,
-        };
-        let points = corner_points(&rect);
-        let flat: Vec<(i32, i32)> = points.iter().map(|p| (p.x, p.y)).collect();
-        assert_eq!(flat, vec![(1, 2), (5, 2), (5, 7), (1, 7)]);
-    }
-
-    #[test]
-    fn the_union_covers_every_rect() {
-        let rects = [
-            Rect {
-                left: 0,
-                top: 0,
-                right: 10,
-                bottom: 10,
-            },
-            Rect {
-                left: 5,
-                top: 5,
-                right: 20,
-                bottom: 30,
-            },
-        ];
-        let union = union_rects(&rects);
-        assert_eq!(
-            (union.left, union.top, union.right, union.bottom),
-            (0, 0, 20, 30)
-        );
-    }
-
-    #[test]
-    fn the_union_of_nothing_is_empty() {
-        let union = union_rects(&[]);
-        assert_eq!(
-            (union.left, union.top, union.right, union.bottom),
-            (0, 0, 0, 0)
         );
     }
 
@@ -363,7 +478,7 @@ mod tests {
             elements: Vec::new(),
             bounding_box,
             languages: vec!["en-US".to_owned()],
-            corner_points: corner_points(&bounding_box),
+            corner_points: rect_corners(&bounding_box),
             confidence: Some(0.5),
             angle: None,
         }

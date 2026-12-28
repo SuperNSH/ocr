@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use crate::{
-    backend::{Backend, RecognitionDone},
+    backend::{Backend, CancelCall, RecognitionDone},
     error::{ErrorKind, OcrError},
     input::ImageInput,
     options::RecognitionOptions,
@@ -18,10 +18,15 @@ use crate::{
 
 type Answer = Result<RecognizedText, OcrError>;
 
+struct Call {
+    sender: oneshot::Sender<Answer>,
+    cancel: Option<CancelCall>,
+}
+
 #[derive(Default)]
 struct Pending {
     next_id: u64,
-    calls: HashMap<u64, oneshot::Sender<Answer>>,
+    calls: HashMap<u64, Call>,
     closed: bool,
 }
 
@@ -34,6 +39,10 @@ impl Shared {
     fn pending(&self) -> MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn take(&self, generation: u64) -> Option<Call> {
+        self.pending().calls.remove(&generation)
+    }
 }
 
 #[derive(Clone)]
@@ -43,10 +52,10 @@ pub struct TextRecognizer {
 
 impl TextRecognizer {
     pub fn new() -> Self {
-        static PLATFORM: OnceLock<TextRecognizer> = OnceLock::new();
-        PLATFORM
-            .get_or_init(|| Self::from_arc(crate::platform::default_backend()))
-            .clone()
+        static PLATFORM: OnceLock<Arc<dyn Backend>> = OnceLock::new();
+        Self::from_arc(Arc::clone(
+            PLATFORM.get_or_init(crate::platform::default_backend),
+        ))
     }
 
     pub fn with_backend(backend: impl Backend + 'static) -> Self {
@@ -72,9 +81,7 @@ impl TextRecognizer {
         options: &RecognitionOptions,
     ) -> Result<RecognizedText, OcrError> {
         image.validate()?;
-        if options.timeout_ms == Some(0) {
-            return Err(OcrError::new(ErrorKind::InvalidArgument));
-        }
+        options.validate()?;
         let (sender, receiver) = oneshot::channel();
         let generation = {
             let mut pending = self.shared.pending();
@@ -83,20 +90,29 @@ impl TextRecognizer {
             }
             let generation = pending.next_id;
             pending.next_id += 1;
-            pending.calls.insert(generation, sender);
+            let call = Call {
+                sender,
+                cancel: None,
+            };
+            pending.calls.insert(generation, call);
             generation
         };
-        let shared = Arc::clone(&self.shared);
-        let done: RecognitionDone = Box::new(move |answer| answered(&shared, generation, answer));
-        if let Err(error) = self.shared.backend.start_recognition(image, options, done) {
-            self.shared.pending().calls.remove(&generation);
-            return Err(error);
-        }
         let mut owner = Owner {
             shared: Arc::clone(&self.shared),
             generation,
             armed: true,
         };
+        let shared = Arc::clone(&self.shared);
+        let done: RecognitionDone = Box::new(move |answer| answered(&shared, generation, answer));
+        match self.shared.backend.start_cancellable(image, options, done) {
+            Ok(Some(cancel)) => self.keep(generation, cancel),
+            Ok(None) => {}
+            Err(error) => {
+                owner.armed = false;
+                self.shared.take(generation);
+                return Err(error);
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let answer = match options.timeout_ms {
             Some(timeout_ms) => {
@@ -104,7 +120,9 @@ impl TextRecognizer {
                     answer = receiver => answer,
                     _ = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
                         owner.armed = false;
-                        deregister(&self.shared, generation);
+                        if let Some(cancel) = self.shared.take(generation).and_then(|call| call.cancel) {
+                            cancel();
+                        }
                         Ok(Err(OcrError::new(ErrorKind::Timeout)))
                     }
                 }
@@ -117,6 +135,19 @@ impl TextRecognizer {
         answer.unwrap_or_else(|_| Err(OcrError::new(ErrorKind::Backend)))
     }
 
+    fn keep(&self, generation: u64, cancel: CancelCall) {
+        let finished = match self.shared.pending().calls.get_mut(&generation) {
+            Some(call) => {
+                call.cancel = Some(cancel);
+                None
+            }
+            None => Some(cancel),
+        };
+        if let Some(cancel) = finished {
+            cancel();
+        }
+    }
+
     pub async fn cancel(&self) -> bool {
         self.resolve_pending(ErrorKind::Cancelled)
     }
@@ -124,12 +155,7 @@ impl TextRecognizer {
     pub async fn close(&self) {
         let first = {
             let mut pending = self.shared.pending();
-            if pending.closed {
-                false
-            } else {
-                pending.closed = true;
-                true
-            }
+            !std::mem::replace(&mut pending.closed, true)
         };
         if first {
             self.resolve_pending(ErrorKind::Cancelled);
@@ -137,21 +163,27 @@ impl TextRecognizer {
     }
 
     fn resolve_pending(&self, kind: ErrorKind) -> bool {
-        let senders = {
-            let mut pending = self.shared.pending();
-            pending
-                .calls
-                .drain()
-                .map(|(_, sender)| sender)
-                .collect::<Vec<_>>()
-        };
-        if senders.is_empty() {
+        let calls: Vec<Call> = self
+            .shared
+            .pending()
+            .calls
+            .drain()
+            .map(|(_, call)| call)
+            .collect();
+        if calls.is_empty() {
             return false;
         }
-        for sender in senders {
-            let _ = sender.send(Err(OcrError::new(kind)));
+        let mut unnamed = false;
+        for call in calls {
+            let _ = call.sender.send(Err(OcrError::new(kind)));
+            match call.cancel {
+                Some(cancel) => cancel(),
+                None => unnamed = true,
+            }
         }
-        self.shared.backend.cancel_recognition();
+        if unnamed {
+            self.shared.backend.cancel_recognition();
+        }
         true
     }
 }
@@ -163,15 +195,9 @@ impl Default for TextRecognizer {
 }
 
 fn answered(shared: &Shared, generation: u64, answer: Answer) {
-    let sender = shared.pending().calls.remove(&generation);
-    if let Some(sender) = sender {
-        let _ = sender.send(answer);
+    if let Some(call) = shared.take(generation) {
+        let _ = call.sender.send(answer);
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn deregister(shared: &Shared, generation: u64) {
-    shared.pending().calls.remove(&generation);
 }
 
 struct Owner {
@@ -185,14 +211,10 @@ impl Drop for Owner {
         if !self.armed {
             return;
         }
-        if self
-            .shared
-            .pending()
-            .calls
-            .remove(&self.generation)
-            .is_some()
-        {
-            self.shared.backend.cancel_recognition();
+        match self.shared.take(self.generation).map(|call| call.cancel) {
+            Some(Some(cancel)) => cancel(),
+            Some(None) => self.shared.backend.cancel_recognition(),
+            None => {}
         }
     }
 }
