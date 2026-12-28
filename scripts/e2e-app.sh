@@ -19,4 +19,5 @@ cp tests/fixtures/* examples/demo/assets/*.onnx "$app/assets/"
 cd "$app"
 echo '{ "name": "OCR e2e", "id": "dev.supernsh.ocr.e2e", "version": "0.1.0", "build": 1, "entry": "App.tsx" }' > nsh.json
 nsh init .
+rm -f App.test.tsx
 nsh add --path "$package"
