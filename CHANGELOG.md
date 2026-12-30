@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.1] - 2026-12-30
+
+- Require NSH 0.12.0.
+
 ## [0.6.0] - 2026-12-28
 
 - New: a `languages` option in Rust and TSX, `file://` paths, and `content://` and `android.resource://` on Android.
